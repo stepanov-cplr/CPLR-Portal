@@ -1,4 +1,4 @@
-/* Портал ЦППР: «Запитай у Миколи», документи, карта експертиз. Версія 1.3.
+/* Портал ЦППР: «Запитай у Миколи», документи, карта експертиз. Версія 1.4.
    Жодних даних у цьому файлі немає: усе приходить із сервера після входу. */
 "use strict";
 
@@ -83,10 +83,11 @@ function forget(msg, isErr) {
   S.token = null; S.me = null; S.data = null; S.people = [];
   $("cards").innerHTML = ""; $("secBody").innerHTML = ""; $("teamBody").innerHTML = "";
   S.teamRows = null; S.teamDirty = false;
-  S.faq = null; S.faqErr = false; S.ask = { to: null, sending: false }; S.docs = null; S.docsQ = ""; S.rc = null;
-  S.fq = { q: "", topic: "" }; S.tab = "faq";
-  ["faqList", "faqTopics", "askTo", "askIntro", "askSimilar", "askDone", "docsBody", "rcptBody"].forEach(id => $(id).innerHTML = "");
-  $("fq").value = ""; $("askText").value = ""; $("askForm").hidden = false; $("askDone").hidden = true; $("ask").hidden = true;
+  S.faq = null; S.faqErr = false; S.ask = { to: null, sending: false, find: "" }; S.docs = null; S.docsQ = ""; S.rc = null;
+  S.ans = { open: "", edit: "", del: "", draft: {}, topic: {}, busy: false, status: {} }; S.openQ = new Set(); S.faqItems = []; S.faqOpenQ = [];
+  S.fq = { q: "", topic: "" }; S.tab = "faq"; // S.pendingQ лишаємо: після повторного входу відкриємо питання з листа
+  ["faqList", "faqTopics", "askTo", "askIntro", "askSimilar", "askDone", "docsBody", "rcptBody", "openQ", "faqMine", "askMoreList"].forEach(id => $(id).innerHTML = "");
+  $("fq").value = ""; $("askText").value = ""; $("askFind").value = ""; $("askForm").hidden = false; $("askDone").hidden = true; $("ask").hidden = true; $("openQ").hidden = true; $("faqMine").hidden = true;
   clearLocal();
   try { gisReady && google.accounts.id.disableAutoSelect(); } catch (e) {}
   showGate(msg, isErr);
@@ -655,10 +656,17 @@ function openPerson(id) {
 }
 
 // ══ ЗАПИТАЙ У МИКОЛИ ════════════════════════════════════
+// База Миколи (S.faq.faq) + питання колег із порталу (S.faq.threads, версія 1.4): з відповідями — у загальному переліку,
+// без відповідей — у блоці «Чекають на відповідь».
 S.faq = null; S.faqErr = false; S.fq = { q: "", topic: "" };
-S.ask = { to: null, sending: false };
+S.ask = { to: null, sending: false, find: "" };
+S.ans = { open: "", edit: "", del: "", draft: {}, topic: {}, busy: false, status: {} };
+S.openQ = new Set();
+S.pendingQ = "";
 const safeUrl = u => /^https:\/\/(docs|drive)\.google\.com\//.test(String(u || "")) ? String(u) : "";
 const firstName = n => String(n || "").trim().split(/\s+/)[0] || "";
+const QID_RE = /^q[A-Za-z0-9]{6,20}$/;
+const fmtDate = iso => { const d = iso ? new Date(iso) : null; return d && !isNaN(d) ? d.toLocaleDateString("uk-UA") : ""; };
 // «Микола, Андрій та Інеса»
 function joinNames(list) { list = arr(list); return list.length < 2 ? (list[0] || "") : list.slice(0, -1).join(", ") + " та " + list[list.length - 1]; }
 function shortNames(list) {
@@ -676,8 +684,17 @@ function prepareFaq() {
     f._q = norm(f.q); f._t = norm(f.topic);
     f._all = norm([f.q, f.topic, f.a, arr(f.who).join(" "), arr(f.docs).map(d => d.name).join(" ")].join(" \n "));
   });
-  if (!S.ask.to) S.ask.to = new Set(arr(S.faq.recipients).filter(r => r.def).map(r => r.id));
-  else S.ask.to = new Set([...S.ask.to].filter(id => arr(S.faq.recipients).some(r => r.id === id)));
+  arr(S.faq.threads).forEach(t => {
+    t.kind = "t"; t._topic = t.topic || "Інше";
+    t._q = norm(t.q); t._t = norm(t._topic);
+    t._all = norm([t.q, t._topic, t.author, arr(t.answers).map(a => a.text + " " + a.who).join(" \n ")].join(" \n "));
+  });
+  // загальний перелік: спершу база Миколи, далі питання колег із відповідями (новіші — вище)
+  S.faqItems = arr(S.faq.faq).concat(arr(S.faq.threads).filter(t => arr(t.answers).length));
+  S.faqOpenQ = arr(S.faq.threads).filter(t => !arr(t.answers).length);
+  const rc = arr(S.faq.recipients);
+  if (!S.ask.to) S.ask.to = new Set(rc.filter(r => r.def).map(r => r.id));
+  else S.ask.to = new Set([...S.ask.to].filter(id => rc.some(r => r.id === id)));
 }
 
 function faqMatches(f, terms) { return terms.every(t => f._all.indexOf(t) >= 0); }
@@ -710,6 +727,10 @@ function whoHtml(list) {
     return p ? `<button type="button" class="plink" data-open="${p._id}" title="Відкрити картку">${hl(n)}</button>` : `<span class="tag soft">${hl(n)}</span>`;
   }).join("");
 }
+function nameLink(n) {
+  const p = S.people.find(x => personKey(x.name) === personKey(n));
+  return p ? `<button type="button" class="plink2" data-open="${p._id}" title="Відкрити картку">${hl(n)}</button>` : `<span class="nm-plain">${hl(n)}</span>`;
+}
 
 function accessMailto(docName) {
   const a = (S.faq && S.faq.access) || (S.docs && S.docs.access) || {};
@@ -730,35 +751,116 @@ function docsHtml(list) {
 }
 
 function qaHtml(f, open) {
+  if (f.kind === "t") return threadHtml(f, open);
   const meta = [];
   if (arr(f.who).length) meta.push(`<div><div class="lbl">До кого</div><div class="people">${whoHtml(f.who)}</div></div>`);
   if (arr(f.docs).length) meta.push(`<div><div class="lbl">Документи</div><div class="doclist">${docsHtml(f.docs)}</div></div>`);
-  return `<article class="qa" id="faq-${esc(f.id)}"><details${open ? " open" : ""}><summary><span class="qa-q">${hl(f.q)}</span><span class="qa-topic">${esc(f.topic)}</span></summary>
+  return `<article class="qa" id="faq-${esc(f.id)}"><details${open || S.openQ.has(f.id) ? " open" : ""} data-qid="${esc(f.id)}"><summary><span class="qa-q">${hl(f.q)}</span><span class="qa-topic">${esc(f.topic)}</span></summary>
     <div class="qa-body"><div class="qa-a">${richText(f.a)}</div>${meta.length ? `<div class="qa-meta">${meta.join("")}</div>` : ""}</div></details></article>`;
 }
 
+// ── питання колег (1.4) ──
+function topicSelect(id, current) {
+  const topics = arr(S.faq && S.faq.topics);
+  const cur = S.ans.topic[id] !== undefined ? S.ans.topic[id] : (current || "");
+  const isNew = cur && !topics.includes(cur);
+  return `<div class="ans-topic"><label>Тема <select data-topicsel="${esc(id)}">
+      <option value=""${!cur ? " selected" : ""}>— без теми —</option>
+      ${topics.map(t => `<option value="${esc(t)}"${t === cur ? " selected" : ""}>${esc(t)}</option>`).join("")}
+      <option value="__new"${isNew ? " selected" : ""}>Нова тема…</option></select></label>
+    <input type="text" data-topicnew="${esc(id)}" maxlength="${(S.faq && S.faq.maxTopic) || 60}" placeholder="Назва нової теми" value="${isNew ? esc(cur) : ""}"${isNew ? "" : " hidden"}></div>`;
+}
+
+function ansFormHtml(t) {
+  const st = S.ans.status[t.id];
+  return `<div class="ans-form" data-form="${esc(t.id)}">
+    <label class="sr" for="ansText-${esc(t.id)}">Ваша відповідь</label>
+    <textarea id="ansText-${esc(t.id)}" data-ansdraft="${esc(t.id)}" rows="4" maxlength="${(S.faq && S.faq.maxAnswer) || 5000}" placeholder="Ваша відповідь">${esc(S.ans.draft[t.id] || "")}</textarea>
+    ${topicSelect(t.id, t.topic)}
+    <p class="ans-note">Відповідь одразу з'явиться в базі з вашим іменем${t.mine ? "" : ", а автор отримає її на пошту"}. Виправити її зможете ви або адміни.</p>
+    <div class="ask-actions"><button type="button" class="btn primary" data-anssend="${esc(t.id)}"${S.ans.busy ? " disabled" : ""}>Опублікувати відповідь</button>
+      <button type="button" class="btn" data-anscancel>Скасувати</button>
+      <span class="ask-status${st && st.err ? " err" : ""}" role="status">${esc(st ? st.text : "")}</span></div></div>`;
+}
+
+function answerHtml(t, a) {
+  const editing = S.ans.edit === a.id;
+  const st = S.ans.status[a.id];
+  const by = `<div class="ans-by">— ${nameLink(a.who)}${a.date ? `, ${esc(fmtDate(a.date))}` : ""}${a.edited ? ` <span class="edited" title="Виправлено ${esc(fmtDate(a.edited))}">(виправлено)</span>` : ""}`;
+  if (editing) {
+    const key = "e:" + a.id;
+    return `<li class="ans editing" id="ans-${esc(a.id)}">
+      <label class="sr" for="ansEdit-${esc(a.id)}">Виправити відповідь</label>
+      <textarea id="ansEdit-${esc(a.id)}" data-ansdraft="${esc(key)}" rows="4" maxlength="${(S.faq && S.faq.maxAnswer) || 5000}">${esc(S.ans.draft[key] !== undefined ? S.ans.draft[key] : a.text)}</textarea>
+      ${topicSelect(key, t.topic)}
+      <div class="ask-actions"><button type="button" class="btn primary" data-anssave="${esc(a.id)}"${S.ans.busy ? " disabled" : ""}>Зберегти</button>
+        <button type="button" class="btn" data-anscancel>Скасувати</button>
+        ${S.ans.del === a.id ? `<span class="del-confirm">Видалити відповідь? <button type="button" class="linkbtn danger" data-ansdelyes="${esc(a.id)}">Так, видалити</button> <button type="button" class="linkbtn" data-ansdelno>Ні</button></span>`
+          : `<button type="button" class="linkbtn danger" data-ansdel="${esc(a.id)}">Видалити</button>`}
+        <span class="ask-status${st && st.err ? " err" : ""}" role="status">${esc(st ? st.text : "")}</span></div></li>`;
+  }
+  return `<li class="ans" id="ans-${esc(a.id)}"><div class="qa-a">${richText(a.text)}</div>${by}${a.canEdit ? ` <button type="button" class="linkbtn small" data-ansedit="${esc(a.id)}">Виправити</button>` : ""}</div></li>`;
+}
+
+function threadHtml(t, open) {
+  const answers = arr(t.answers);
+  const isOpen = open || S.openQ.has(t.id) || S.ans.open === t.id || answers.some(a => a.id === S.ans.edit);
+  const to = arr(t.to).length ? ` · кому: ${arr(t.to).map(esc).join(", ")}` : "";
+  const waitsMe = t.toMe && !answers.some(a => a.mine);
+  const badge = waitsMe ? `<span class="badge">питання до вас</span>` : "";
+  // на власне питання без відповідей кнопки немає: чекаємо колег
+  const action = S.ans.open === t.id ? ansFormHtml(t)
+    : t.canAnswer && !(t.mine && !answers.length) ? `<button type="button" class="btn ${answers.length ? "" : "primary"}" data-ansopen="${esc(t.id)}">${answers.length ? "Додати відповідь" : "Відповісти"}</button>` : "";
+  return `<article class="qa thread${waitsMe ? " tome" : ""}" id="faq-${esc(t.id)}"><details${isOpen ? " open" : ""} data-qid="${esc(t.id)}"><summary><span class="qa-q">${hl(t.q)}</span>${badge}<span class="qa-topic">${esc(answers.length ? t._topic : "без відповіді")}</span></summary>
+    <div class="qa-body"><div class="qa-asked">Питає ${nameLink(t.author)}${t.date ? ` · ${esc(fmtDate(t.date))}` : ""}${to}</div>
+      ${answers.length ? `<ol class="answers">${answers.map(a => answerHtml(t, a)).join("")}</ol>` : ""}
+      ${action ? `<div class="ans-action">${action}</div>` : ""}</div></details></article>`;
+}
+
 function renderFaqTopics() {
-  const list = S.faq && S.faq.ok ? arr(S.faq.faq) : [];
+  const list = S.faq && S.faq.ok ? arr(S.faqItems) : [];
   const topics = [];
-  list.forEach(f => { if (!topics.includes(f.topic)) topics.push(f.topic); });
+  list.forEach(f => { const tp = f._topic || f.topic; if (!topics.includes(tp)) topics.push(tp); });
+  const cnt = tp => list.filter(f => (f._topic || f.topic) === tp).length;
   $("faqTopics").innerHTML = list.length ? [`<button type="button" class="chip" data-topic="" aria-pressed="${!S.fq.topic}">Усі</button>`]
-    .concat(topics.map(t => `<button type="button" class="chip" data-topic="${esc(t)}" aria-pressed="${S.fq.topic === t}">${esc(t)} <small>${list.filter(f => f.topic === t).length}</small></button>`)).join("") : "";
+    .concat(topics.map(t => `<button type="button" class="chip" data-topic="${esc(t)}" aria-pressed="${S.fq.topic === t}">${esc(t)} <small>${cnt(t)}</small></button>`)).join("") : "";
+}
+
+function renderFaqMine() {
+  const box = $("faqMine");
+  const mine = S.faq && S.faq.ok ? arr(S.faq.threads).filter(t => t.toMe && !arr(t.answers).some(a => a.mine)) : [];
+  box.hidden = !mine.length;
+  box.innerHTML = mine.length ? `<b>Вам поставили ${mine.length === 1 ? "питання" : "питання: " + mine.length}.</b> ` +
+    mine.slice(0, 3).map(t => `<button type="button" class="linkbtn" data-goq="${esc(t.id)}">«${esc(t.q.length > 70 ? t.q.slice(0, 70) + "…" : t.q)}»</button>`).join(", ") : "";
+}
+
+function renderOpenQ() {
+  const box = $("openQ");
+  const list = arr(S.faqOpenQ).slice().sort((a, b) => (b.toMe - a.toMe));
+  const filtered = !!(S.fq.q || S.fq.topic);
+  box.hidden = !list.length || filtered;
+  if (box.hidden) { box.innerHTML = ""; return; }
+  const saved = TERMS; TERMS = [];
+  box.innerHTML = `<h2>Чекають на відповідь <small>${list.length}</small></h2>
+    <p class="lead">Нові питання колег. Відповісти може ${S.faq.anyoneCanAnswer ? "кожен, хто знає відповідь" : "той, кому питання адресоване"}: відповідь одразу з'явиться в базі.</p>
+    ${list.map(t => threadHtml(t, false)).join("")}`;
+  TERMS = saved;
 }
 
 function renderFaqList() {
   const box = $("faqList");
   if (S.faqErr || !S.faq) {
     box.innerHTML = S.faqErr ? `<div class="banner">Не вдалося завантажити базу питань. Натисніть «Оновити» вгорі.</div>` : `<div class="loading">Завантажую питання…</div>`;
-    $("faqCount").textContent = ""; $("faqReset").hidden = true; $("ask").hidden = true;
+    $("faqCount").textContent = ""; $("faqReset").hidden = true; $("ask").hidden = true; $("openQ").hidden = true; $("faqMine").hidden = true;
     return;
   }
   if (S.faq.notReady) {
     box.innerHTML = `<div class="empty">Базу питань ще не підключено.${S.me && S.me.isAdmin ? " Адмінам: запустіть testSetup в Apps Script (див. «00_Читай_мене»)." : ""}</div>`;
-    $("faqCount").textContent = ""; $("faqReset").hidden = true; $("ask").hidden = true;
+    $("faqCount").textContent = ""; $("faqReset").hidden = true; $("ask").hidden = true; $("openQ").hidden = true; $("faqMine").hidden = true;
     return;
   }
   const terms = faqTerms(S.fq.q);
-  let list = arr(S.faq.faq).filter(f => (!S.fq.topic || f.topic === S.fq.topic) && faqMatches(f, terms));
+  let list = arr(S.faqItems).filter(f => (!S.fq.topic || (f._topic || f.topic) === S.fq.topic) && faqMatches(f, terms));
   if (terms.length) list = list.map((f, i) => [faqScore(f, terms), i, f]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).map(x => x[2]);
   const saved = TERMS; TERMS = terms; HL_WHOLE = true;
   const open = terms.length > 0 && list.length <= 4;
@@ -766,20 +868,30 @@ function renderFaqList() {
     : `<div class="empty">Такого питання в базі ще немає.${S.fq.q ? ` <button type="button" class="linkbtn" data-askprefill>Запитати «${esc(S.fq.q.slice(0, 80))}»</button>` : ""}</div>`;
   TERMS = saved; HL_WHOLE = false;
   const any = !!(S.fq.q || S.fq.topic);
-  $("faqCount").textContent = any ? `Знайдено: ${list.length} з ${S.faq.faq.length}` : `Питань у базі: ${S.faq.faq.length}`;
+  const total = arr(S.faqItems).length;
+  $("faqCount").textContent = any ? `Знайдено: ${list.length} з ${total}` : `Питань у базі: ${total}`;
   $("faqReset").hidden = !any;
   $("ask").hidden = false;
+  renderOpenQ(); renderFaqMine();
 }
 
+function rcLabel(r) { return `<label><input type="checkbox" data-rc="${esc(r.id)}"${S.ask.to.has(r.id) ? " checked" : ""}> ${esc(r.name)}</label>`; }
 function renderAsk() {
   if (!S.faq || !S.faq.ok || S.faq.notReady) return;
   const rc = arr(S.faq.recipients);
-  const def = rc.filter(r => r.def);
-  const names = joinNames(shortNames((def.length ? def : rc).map(r => r.name)));
+  const def = rc.filter(r => r.def), others = rc.filter(r => !r.def);
+  const names = joinNames(shortNames((def.length ? def : rc.slice(0, 3)).map(r => r.name)));
   $("askIntro").textContent = rc.length
-    ? `Запитайте, це нормально і навіть корисно. Лист отримають ${names}${rc.length > 1 ? " (зайвих можна зняти галочкою)" : ""}. Хтось із них відповість вам на пошту. А якщо питання може знадобитись іншим, додамо його в базу, щоб наступному вже не довелося шукати.`
-    : "Список адресатів поки порожній — адміни ще його не заповнили.";
-  $("askTo").innerHTML = rc.map(r => `<label><input type="checkbox" data-rc="${esc(r.id)}"${S.ask.to.has(r.id) ? " checked" : ""}> ${esc(r.name)}</label>`).join("");
+    ? (def.length ? `За умовчанням лист отримають ${names}${def.length > 1 ? " (зайвих можна зняти галочкою)" : ""}, а можна запитати будь-кого з команди. ` : "Позначте, кого запитати: можна будь-кого з команди. ") +
+      "Відповідь прийде вам на пошту й одразу з'явиться в базі, щоб наступному вже не довелося шукати."
+    : "Список колег з поштою поки порожній — адміни ще його не заповнили.";
+  // зверху — адресати за умовчанням і всі, кого вже позначили
+  const top = def.concat(others.filter(r => S.ask.to.has(r.id)));
+  $("askTo").innerHTML = top.map(rcLabel).join("");
+  const f = norm(S.ask.find);
+  $("askMore").hidden = !others.length;
+  $("askMoreN").textContent = others.length ? String(others.length) : "";
+  $("askMoreList").innerHTML = others.map(r => `<span class="rc-item"${f && norm(r.name).indexOf(f) < 0 ? " hidden" : ""} data-rcname="${esc(norm(r.name))}">${rcLabel(r)}</span>`).join("");
   $("askText").maxLength = S.faq.maxLen || 2000;
   askLenUpdate();
 }
@@ -796,7 +908,7 @@ function askSimilar() {
   const box = $("askSimilar");
   const words = faqTerms($("askText").value).filter(t => t.length >= 3);
   if (!S.faq || !S.faq.ok || words.length < 1) { box.hidden = true; return; }
-  const scored = arr(S.faq.faq).map(f => {
+  const scored = arr(S.faqItems).map(f => {
     let s = 0; words.forEach(w => { if (f._q.indexOf(w) >= 0) s += 2; else if (f._all.indexOf(w) >= 0) s += 1; });
     return [s, f];
   }).filter(x => x[0] >= Math.min(3, words.length + 1)).sort((a, b) => b[0] - a[0]).slice(0, 3);
@@ -804,14 +916,36 @@ function askSimilar() {
   box.innerHTML = scored.length ? `<b>Можливо, відповідь уже є:</b><ul>${scored.map(([, f]) => `<li><button type="button" class="linkbtn" data-faq="${esc(f.id)}">${esc(f.q)}</button></li>`).join("")}</ul>` : "";
 }
 
-function openFaq(id) {
+function openFaq(id, opts) {
+  opts = opts || {};
   S.fq = { q: "", topic: "" }; $("fq").value = "";
+  S.openQ.add(id);
+  const t = arr(S.faq && S.faq.threads).find(x => x.id === id);
+  if (t && opts.answer && t.canAnswer && !arr(t.answers).some(a => a.mine) && !t.mine) S.ans.open = id;
   renderFaqTopics(); renderFaqList(); switchTab("faq");
   const el = document.getElementById("faq-" + id);
-  if (!el) return;
+  if (!el) return false;
   el.querySelector("details").open = true;
   el.scrollIntoView({ behavior: "smooth", block: "center" });
   el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1600);
+  if (S.ans.open === id) { const ta = document.getElementById("ansText-" + id); if (ta) ta.focus({ preventScroll: true }); }
+  return true;
+}
+
+// Посилання з листа: …/CPLR-Portal/#q=<id>
+function readHash() {
+  const m = String(location.hash || "").match(/^#q=([A-Za-z0-9]+)$/);
+  if (m && QID_RE.test(m[1])) S.pendingQ = m[1];
+}
+function clearHash() { try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {} }
+function openPendingQ() {
+  if (!S.pendingQ || !S.faq || !S.faq.ok) return;
+  const id = S.pendingQ; S.pendingQ = ""; clearHash();
+  if (!openFaq(id, { answer: true })) {
+    switchTab("faq");
+    const m = $("faqMine"); m.hidden = false;
+    m.innerHTML = "<b>Цього питання на порталі немає:</b> можливо, його приховали адміни.";
+  }
 }
 
 function askStatus(text, err) { const s = $("askStatus"); s.textContent = text || ""; s.className = "ask-status" + (err ? " err" : ""); }
@@ -824,16 +958,18 @@ async function sendQuestion() {
   if (text.length > max) { askStatus(`Питання задовге: до ${max} знаків.`, true); return; }
   const to = [...S.ask.to];
   if (!to.length) { askStatus("Позначте хоча б одного адресата.", true); return; }
+  if (to.length > 20) { askStatus("Забагато адресатів: до 20.", true); return; }
   S.ask.sending = true; $("askSend").disabled = true; askStatus("Надсилаю…");
   let r;
   try { r = await api("askQuestion", { text, to }); } catch (e) { r = null; }
   S.ask.sending = false; $("askSend").disabled = false;
   if (r && r.ok) {
     askStatus("");
+    if (r.thread && S.faq && S.faq.ok) { S.faq.threads = [r.thread].concat(arr(S.faq.threads).filter(t => t.id !== r.thread.id)); prepareFaq(); renderFaqTopics(); renderFaqList(); }
     $("askForm").hidden = true;
     const d = $("askDone");
     d.hidden = false;
-    d.innerHTML = `<b>Готово, питання надіслано: ${esc(shortNames(r.sentTo).join(", "))}.</b> Відповідь прийде на вашу пошту. Дякуємо: саме з таких питань база і росте. ` +
+    d.innerHTML = `<b>Готово, питання надіслано: ${esc(shortNames(r.sentTo).join(", "))}.</b> Воно вже в базі, у блоці «Чекають на відповідь». Відповідь прийде вам на пошту. Дякуємо: саме з таких питань база і росте. ` +
       `<button type="button" class="linkbtn" id="askAgain">Запитати ще</button>`;
     $("askText").value = ""; $("askSimilar").hidden = true; askLenUpdate();
     return;
@@ -843,6 +979,68 @@ async function sendQuestion() {
     return;
   }
   askStatus((r && (r.error === "INVALID" || r.error === "LIMIT" || r.error === "NOT_READY") && r.message) || "Не вдалося надіслати. Спробуйте ще раз за хвилину.", true);
+}
+
+// ── відповіді на порталі ──
+function topicValue(key) {
+  if (S.ans.topic[key] !== undefined) return S.ans.topic[key];
+  return null; // не чіпали — сервер лишить тему як є
+}
+function putThread(th) {
+  if (!th || !S.faq) return;
+  S.faq.threads = arr(S.faq.threads).map(t => t.id === th.id ? th : t);
+  if (th.topic && !arr(S.faq.topics).includes(th.topic)) S.faq.topics = arr(S.faq.topics).concat([th.topic]);
+  S.openQ.add(th.id);
+}
+function rerenderFaq() { const y = window.scrollY; prepareFaq(); renderFaqTopics(); renderFaqList(); window.scrollTo(0, y); }
+function ansFail(key, r, what) {
+  const msg = r && r.error === "AUTH_REQUIRED" ? "Сесія завершилася — текст не збережено. Скопіюйте його, натисніть «Оновити» вгорі й спробуйте ще раз."
+    : (r && r.message) || `Не вдалося ${what}. Спробуйте ще раз за хвилину.`;
+  S.ans.status[key] = { text: msg, err: true }; rerenderFaq();
+}
+
+async function sendAnswer(id) {
+  if (S.ans.busy) return;
+  const text = String(S.ans.draft[id] || "").trim();
+  const max = (S.faq && S.faq.maxAnswer) || 5000;
+  if (text.length < 2) { S.ans.status[id] = { text: "Напишіть відповідь.", err: true }; rerenderFaq(); return; }
+  if (text.length > max) { S.ans.status[id] = { text: `Відповідь задовга: до ${max} знаків.`, err: true }; rerenderFaq(); return; }
+  const tv = topicValue(id);
+  S.ans.busy = true; S.ans.status[id] = { text: "Публікую…" }; rerenderFaq();
+  let r;
+  try { r = await api("answerQuestion", Object.assign({ id, text }, tv !== null ? { topic: tv } : {})); } catch (e) { r = null; }
+  S.ans.busy = false;
+  if (r && r.ok) {
+    putThread(r.thread);
+    delete S.ans.draft[id]; delete S.ans.topic[id]; delete S.ans.status[id]; S.ans.open = "";
+    rerenderFaq();
+    const el = document.getElementById("faq-" + id);
+    if (el) { el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1600); el.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
+    return;
+  }
+  ansFail(id, r, "опублікувати");
+}
+
+async function saveAnswer(aid, remove) {
+  if (S.ans.busy) return;
+  const key = "e:" + aid;
+  const payload = { answerId: aid };
+  if (!remove) {
+    const text = String(S.ans.draft[key] !== undefined ? S.ans.draft[key] : (document.getElementById("ansEdit-" + aid) || {}).value || "").trim();
+    if (text.length < 2) { S.ans.status[aid] = { text: "Відповідь не може бути порожньою. Щоб прибрати її, натисніть «Видалити».", err: true }; rerenderFaq(); return; }
+    payload.text = text;
+    const tv = topicValue(key); if (tv !== null) payload.topic = tv;
+  }
+  S.ans.busy = true; S.ans.status[aid] = { text: remove ? "Видаляю…" : "Зберігаю…" }; rerenderFaq();
+  let r;
+  try { r = await api(remove ? "deleteAnswer" : "editAnswer", payload); } catch (e) { r = null; }
+  S.ans.busy = false;
+  if (r && r.ok) {
+    putThread(r.thread);
+    delete S.ans.draft[key]; delete S.ans.topic[key]; delete S.ans.status[aid]; S.ans.edit = ""; S.ans.del = "";
+    rerenderFaq(); return;
+  }
+  ansFail(aid, r, remove ? "видалити" : "зберегти");
 }
 
 function renderFaqAll() { prepareFaq(); renderFaqTopics(); renderFaqList(); renderAsk(); }
@@ -855,6 +1053,7 @@ async function loadFaq(promise) {
   else if (r && r.error === "AUTH_REQUIRED") return;
   else if (!S.faq) S.faqErr = true;
   renderFaqAll();
+  openPendingQ();
 }
 
 // ══ ДОКУМЕНТИ ═══════════════════════════════════════════
@@ -955,8 +1154,8 @@ function renderRecipients(status) {
   const bad = rcProblems();
   const faqUrl = safeUrl(rc.faqUrl);
   $("rcptBody").innerHTML = `
-    <h2 class="sec-h">Адресати питань «Запитай у Миколи»</h2>
-    <p class="lead">Кому йдуть питання з форми «Не знайшли відповіді? Запитайте». «За умовчанням» — галочка в колег стоїть одразу, зняти її можна. Адреси бачать лише адміни; колеги бачать імена.
+    <h2 class="sec-h">Адресати питань за умовчанням</h2>
+    <p class="lead">Запитати через форму «Не знайшли відповіді? Запитайте» можна будь-кого з «Команди», у кого є пошта. Ті, хто тут, стоять у формі першими; «За умовчанням» — галочка в колег стоїть одразу, зняти її можна. Адреси бачать лише адміни; колеги бачать імена.
       ${faqUrl ? `База питань і журнал надісланих — у <a href="${esc(faqUrl)}" target="_blank" rel="noopener noreferrer">таблиці «Запитай у Миколи»</a>.` : ""}</p>
     <div class="team-tools">
       <button type="button" class="btn primary" id="rcSave"${rc.dirty ? "" : " disabled"}>Зберегти</button>
@@ -1016,11 +1215,64 @@ document.addEventListener("DOMContentLoaded", () => {
   let simTimer = null;
   $("askText").addEventListener("input", () => { askLenUpdate(); askStatus(""); clearTimeout(simTimer); simTimer = setTimeout(askSimilar, 250); });
   $("askText").addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendQuestion(); } });
-  $("askTo").addEventListener("change", e => {
+  $("ask").addEventListener("change", e => {
     const c = e.target.closest("[data-rc]"); if (!c) return;
     c.checked ? S.ask.to.add(c.dataset.rc) : S.ask.to.delete(c.dataset.rc); askStatus("");
+    // позначені в «Запитати когось іще» з'являються нагорі; той самий колега в обох списках — одна галочка
+    const sel = 'input[data-rc="' + CSS.escape(c.dataset.rc) + '"]';
+    if (c.closest("#askMoreList")) {
+      const top = $("askTo").querySelector(sel);
+      if (top) top.checked = c.checked;
+      else if (c.checked) { const r = arr(S.faq && S.faq.recipients).find(x => x.id === c.dataset.rc); if (r) $("askTo").insertAdjacentHTML("beforeend", rcLabel(r)); }
+    } else document.querySelectorAll("#askMoreList " + sel).forEach(x => x.checked = c.checked);
+    const n = S.ask.to.size; askStatus(n > 20 ? "Забагато адресатів: до 20." : "", n > 20);
+  });
+  $("askFind").addEventListener("input", e => {
+    S.ask.find = e.target.value; const f = norm(S.ask.find);
+    document.querySelectorAll("#askMoreList .rc-item").forEach(x => x.hidden = !!f && x.dataset.rcname.indexOf(f) < 0);
   });
   $("askSend").addEventListener("click", sendQuestion);
+  // відповіді на порталі (1.4)
+  const faqTab = $("tab-faq");
+  faqTab.addEventListener("click", e => {
+    const g = k => { const b = e.target.closest("[data-" + k + "]"); return b ? b.getAttribute("data-" + k) : null; };
+    let v;
+    if ((v = g("goq")) !== null) { openFaq(v, { answer: true }); return; }
+    if ((v = g("ansopen")) !== null) { S.ans.open = v; S.ans.edit = ""; S.ans.del = ""; S.openQ.add(v); rerenderFaq(); const ta = document.getElementById("ansText-" + v); if (ta) ta.focus(); return; }
+    if (g("anscancel") !== null) { S.ans.open = ""; S.ans.edit = ""; S.ans.del = ""; rerenderFaq(); return; }
+    if ((v = g("anssend")) !== null) { sendAnswer(v); return; }
+    if ((v = g("ansedit")) !== null) { S.ans.edit = v; S.ans.open = ""; S.ans.del = ""; rerenderFaq(); const ta = document.getElementById("ansEdit-" + v); if (ta) ta.focus(); return; }
+    if ((v = g("anssave")) !== null) { saveAnswer(v, false); return; }
+    if ((v = g("ansdelyes")) !== null) { saveAnswer(v, true); return; }
+    if ((v = g("ansdel")) !== null) { S.ans.del = v; rerenderFaq(); return; }
+    if (g("ansdelno") !== null) { S.ans.del = ""; rerenderFaq(); return; }
+  });
+  faqTab.addEventListener("input", e => {
+    const el = e.target;
+    if (el.dataset.ansdraft !== undefined) {
+      const k = el.dataset.ansdraft; S.ans.draft[k] = el.value;
+      const sk = k.indexOf("e:") === 0 ? k.slice(2) : k;
+      if (S.ans.status[sk] && S.ans.status[sk].err) { delete S.ans.status[sk]; const st = el.closest(".ans-form, li.ans.editing").querySelector(".ask-status"); if (st) { st.textContent = ""; st.className = "ask-status"; } }
+      return;
+    }
+    if (el.dataset.topicnew !== undefined) { S.ans.topic[el.dataset.topicnew] = el.value; }
+  });
+  faqTab.addEventListener("change", e => {
+    const el = e.target; if (el.dataset.topicsel === undefined) return;
+    const key = el.dataset.topicsel, inp = faqTab.querySelector('[data-topicnew="' + CSS.escape(key) + '"]');
+    if (el.value === "__new") { if (inp) { inp.hidden = false; inp.focus(); S.ans.topic[key] = inp.value; } }
+    else { if (inp) inp.hidden = true; S.ans.topic[key] = el.value; }
+  });
+  faqTab.addEventListener("keydown", e => {
+    if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey)) return;
+    const el = e.target; if (el.dataset.ansdraft === undefined) return;
+    e.preventDefault();
+    const k = el.dataset.ansdraft; k.indexOf("e:") === 0 ? saveAnswer(k.slice(2), false) : sendAnswer(k);
+  });
+  faqTab.addEventListener("toggle", e => {
+    const d = e.target; if (!d.dataset || !d.dataset.qid) return;
+    d.open ? S.openQ.add(d.dataset.qid) : S.openQ.delete(d.dataset.qid);
+  }, true);
   document.addEventListener("click", e => {
     if (e.target.closest("[data-goask]")) { $("ask").scrollIntoView({ behavior: "smooth", block: "start" }); $("askText").focus({ preventScroll: true }); return; }
     if (e.target.closest("[data-askprefill]")) { $("askText").value = S.fq.q; askLenUpdate(); askSimilar(); $("ask").scrollIntoView({ behavior: "smooth", block: "start" }); $("askText").focus({ preventScroll: true }); return; }
@@ -1119,6 +1371,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (t) { S.token = t; loadMap(); } else forget("Сесія завершилася. Увійдіть ще раз.");
   });
 
+  window.addEventListener("hashchange", () => { readHash(); if (S.pendingQ && S.faq) openPendingQ(); });
+  readHash();
   const t = loadToken();
-  if (t) { S.token = t; loadMap(); } else showGate();
+  if (t) { S.token = t; loadMap(); } else showGate(S.pendingQ ? "Увійдіть, щоб побачити питання й відповісти на нього." : "");
 });
