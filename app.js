@@ -1,4 +1,5 @@
-/* Портал ЦППР — етап 1: карта експертиз. Жодних даних у цьому файлі немає: усе приходить із сервера після входу. */
+/* Портал ЦППР: «Запитай у Миколи», документи, карта експертиз. Версія 1.3.
+   Жодних даних у цьому файлі немає: усе приходить із сервера після входу. */
 "use strict";
 
 // ══ НАЛАШТУВАННЯ ════════════════════════════════════════
@@ -9,7 +10,7 @@ const SK = "cplrp_"; // префікс ключів у сховищі брауз
 
 // ══ СТАН ════════════════════════════════════════════════
 const S = {
-  token: null, me: null, data: null, people: [], tab: "people",
+  token: null, me: null, data: null, people: [], tab: "faq",
   f: { q: "", dirs: new Set(), toggles: new Set(), contact: "", donor: "", grantDone: "", grantReady: "", exp: "" }
 };
 const $ = id => document.getElementById(id);
@@ -82,6 +83,10 @@ function forget(msg, isErr) {
   S.token = null; S.me = null; S.data = null; S.people = [];
   $("cards").innerHTML = ""; $("secBody").innerHTML = ""; $("teamBody").innerHTML = "";
   S.teamRows = null; S.teamDirty = false;
+  S.faq = null; S.faqErr = false; S.ask = { to: null, sending: false }; S.docs = null; S.docsQ = ""; S.rc = null;
+  S.fq = { q: "", topic: "" }; S.tab = "faq";
+  ["faqList", "faqTopics", "askTo", "askIntro", "askSimilar", "askDone", "docsBody", "rcptBody"].forEach(id => $(id).innerHTML = "");
+  $("fq").value = ""; $("askText").value = ""; $("askForm").hidden = false; $("askDone").hidden = true; $("ask").hidden = true;
   clearLocal();
   try { gisReady && google.accounts.id.disableAutoSelect(); } catch (e) {}
   showGate(msg, isErr);
@@ -108,8 +113,10 @@ async function loadMap() {
   const inside = !!S.data;
   if (inside) {
     $("loading").hidden = false; $("error").hidden = true;
-    ["people", "sec", "team"].forEach(t => $("tab-" + t).hidden = true);
+    ["faq", "docs", "people", "sec", "team"].forEach(t => $("tab-" + t).hidden = true);
   } else showChecking();
+  // База питань вантажиться паралельно з картою; показуємо її лише після того, як сервер пустив
+  const faqP = api("getFaq").catch(() => null);
   let r;
   try { r = await api("getMap"); }
   catch (e) {
@@ -120,6 +127,8 @@ async function loadMap() {
   if (r && r.ok) {
     $("gate").hidden = true; $("gbtn").hidden = false; $("app").hidden = false; $("loading").hidden = true; $("error").hidden = true;
     S.me = r.me; S.data = r.map; prepare(); renderAll();
+    loadFaq(faqP);
+    if (S.tab === "docs" || S.docs) loadDocs();
     return;
   }
   if (r && r.error === "AUTH_REQUIRED") {
@@ -167,14 +176,14 @@ function prepare() {
 }
 
 // ══ ПІДСВІЧУВАННЯ ═══════════════════════════════════════
-let TERMS = [];
+let TERMS = [], HL_WHOLE = false; // HL_WHOLE: підсвічувати слово до кінця (пошук за коренем у «Запитай у Миколи»)
 function hl(text) {
   text = String(text == null ? "" : text);
   if (!TERMS.length) return esc(text);
   const n = norm(text);
   if (n.length !== text.length) return esc(text);
   const m = [];
-  TERMS.forEach(t => { let i = 0; while ((i = n.indexOf(t, i)) >= 0) { m.push([i, i + t.length]); i += t.length; } });
+  TERMS.forEach(t => { let i = 0; while ((i = n.indexOf(t, i)) >= 0) { let e = i + t.length; if (HL_WHOLE) while (e < n.length && /[\p{L}'’ʼ]/u.test(n[e])) e++; m.push([i, e]); i += t.length; } });
   if (!m.length) return esc(text);
   m.sort((a, b) => a[0] - b[0]);
   const merged = [m[0].slice()];
@@ -616,19 +625,23 @@ function renderAll(keepTeam) {
   document.querySelectorAll("[data-adminonly]").forEach(b => b.hidden = !S.me.isAdmin);
   if (!S.me.isAdmin && S.tab === "team") S.tab = "people";
   if (!keepTeam) { S.teamRows = null; S.teamDirty = false; }
-  renderFilters(); renderPeople(); switchTab(S.tab);
+  renderFilters(); renderPeople(); renderFaqAll(); switchTab(S.tab);
 }
 
 function switchTab(t) {
-  if (t === "team" && !(S.me && S.me.isAdmin)) t = "people";
+  if (t === "team" && !(S.me && S.me.isAdmin)) t = "faq";
   S.tab = t;
   document.querySelectorAll("nav.tabs [role=tab]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === t)));
-  const isSec = t !== "people" && t !== "team";
-  $("tab-people").hidden = t !== "people";
+  const own = ["faq", "docs", "people", "team"];
+  const isSec = !own.includes(t);
+  own.forEach(x => $("tab-" + x).hidden = t !== x);
   $("tab-sec").hidden = !isSec;
-  $("tab-team").hidden = t !== "team";
   if (isSec) renderSection(t);
-  if (t === "team") { if (S.teamRows) renderTeam(); else loadTeam(); }
+  if (t === "docs") { if (S.docs) renderDocs(); else loadDocs(); }
+  if (t === "team") {
+    if (S.teamRows) renderTeam(); else loadTeam();
+    if (S.rc) renderRecipients(); else loadRecipients();
+  }
 }
 
 function openPerson(id) {
@@ -641,9 +654,408 @@ function openPerson(id) {
   if (el) { el.scrollIntoView({ behavior: "smooth", block: "start" }); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1600); }
 }
 
+// ══ ЗАПИТАЙ У МИКОЛИ ════════════════════════════════════
+S.faq = null; S.faqErr = false; S.fq = { q: "", topic: "" };
+S.ask = { to: null, sending: false };
+const safeUrl = u => /^https:\/\/(docs|drive)\.google\.com\//.test(String(u || "")) ? String(u) : "";
+const firstName = n => String(n || "").trim().split(/\s+/)[0] || "";
+// «Микола, Андрій та Інеса»
+function joinNames(list) { list = arr(list); return list.length < 2 ? (list[0] || "") : list.slice(0, -1).join(", ") + " та " + list[list.length - 1]; }
+function shortNames(list) {
+  const f = arr(list).map(firstName);
+  return f.map((x, i) => f.indexOf(x) !== f.lastIndexOf(x) ? arr(list)[i] : x);
+}
+// Простий корінь для пошуку: «оплати» → «опла», «акти» → «акт»
+const stem = t => t.length >= 6 ? t.slice(0, t.length - 2) : t.length >= 4 ? t.slice(0, t.length - 1) : t;
+const faqTerms = q => norm(q).replace(/[«»"“”„.,!?:;()\[\]]/g, " ").split(/\s+/).filter(Boolean).map(stem);
+const personKey = n => norm(String(n).replace(/\(.*?\)/g, "")).split(/\s+/).filter(Boolean).sort().join(" ");
+
+function prepareFaq() {
+  if (!S.faq || !S.faq.ok) return;
+  arr(S.faq.faq).forEach(f => {
+    f._q = norm(f.q); f._t = norm(f.topic);
+    f._all = norm([f.q, f.topic, f.a, arr(f.who).join(" "), arr(f.docs).map(d => d.name).join(" ")].join(" \n "));
+  });
+  if (!S.ask.to) S.ask.to = new Set(arr(S.faq.recipients).filter(r => r.def).map(r => r.id));
+  else S.ask.to = new Set([...S.ask.to].filter(id => arr(S.faq.recipients).some(r => r.id === id)));
+}
+
+function faqMatches(f, terms) { return terms.every(t => f._all.indexOf(t) >= 0); }
+function faqScore(f, terms) {
+  let s = 0;
+  terms.forEach(t => { s += f._q.indexOf(t) >= 0 ? 5 : f._t.indexOf(t) >= 0 ? 2 : 1; });
+  return s;
+}
+
+// Посилання й пошта в тексті відповіді — клікабельні; решта екранується і підсвічується
+const LINK_RE = /([\w.+-]+@[\w-]+(?:\.[\w-]+)+)|(https?:\/\/[^\s<>«»"]+|\b[\w-]+(?:\.[\w-]+)*\.(?:github\.io|org\.ua|gov\.ua|com\.ua)(?:\/[^\s<>«»",;]*)?)/gi;
+function richText(text) {
+  text = String(text == null ? "" : text);
+  let out = "", pos = 0, m;
+  LINK_RE.lastIndex = 0;
+  while ((m = LINK_RE.exec(text))) {
+    let raw = m[0].replace(/[.)]+$/, "");
+    out += hl(text.slice(pos, m.index));
+    const href = m[1] ? "mailto:" + raw : (/^https?:/i.test(raw) ? raw : "https://" + raw);
+    out += `<a href="${esc(href)}"${m[1] ? "" : ' target="_blank" rel="noopener noreferrer"'}>${hl(raw)}</a>`;
+    pos = m.index + raw.length;
+    LINK_RE.lastIndex = pos;
+  }
+  return out + hl(text.slice(pos));
+}
+
+function whoHtml(list) {
+  return arr(list).map(n => {
+    const p = S.people.find(x => personKey(x.name) === personKey(n));
+    return p ? `<button type="button" class="plink" data-open="${p._id}" title="Відкрити картку">${hl(n)}</button>` : `<span class="tag soft">${hl(n)}</span>`;
+  }).join("");
+}
+
+function accessMailto(docName) {
+  const a = (S.faq && S.faq.access) || (S.docs && S.docs.access) || {};
+  if (!a.email || !EMAIL_RE.test(a.email)) return "";
+  return "mailto:" + a.email + "?subject=" + encodeURIComponent("Доступ до документа: " + docName);
+}
+function accessWho() {
+  const a = (S.faq && S.faq.access) || (S.docs && S.docs.access) || {};
+  return firstName(a.name) === "Микола" ? "Миколі" : a.name ? "адміністраторові (" + a.name + ")" : "адміністраторові";
+}
+
+function docsHtml(list) {
+  return arr(list).map(d => {
+    const u = safeUrl(d.url);
+    if (!u) return `<span class="doclink plain">${hl(d.name)}</span>`;
+    return `<a class="doclink" href="${esc(u)}" target="_blank" rel="noopener noreferrer"${d.locked ? ` title="Доступ до цієї теки мають не всі. Не відкривається? Напишіть ${esc(accessWho())}"` : ""}>${d.locked ? '<span class="lock" aria-label="обмежений доступ">🔒</span>' : ""}${hl(d.name)}</a>`;
+  }).join("");
+}
+
+function qaHtml(f, open) {
+  const meta = [];
+  if (arr(f.who).length) meta.push(`<div><div class="lbl">До кого</div><div class="people">${whoHtml(f.who)}</div></div>`);
+  if (arr(f.docs).length) meta.push(`<div><div class="lbl">Документи</div><div class="doclist">${docsHtml(f.docs)}</div></div>`);
+  return `<article class="qa" id="faq-${esc(f.id)}"><details${open ? " open" : ""}><summary><span class="qa-q">${hl(f.q)}</span><span class="qa-topic">${esc(f.topic)}</span></summary>
+    <div class="qa-body"><div class="qa-a">${richText(f.a)}</div>${meta.length ? `<div class="qa-meta">${meta.join("")}</div>` : ""}</div></details></article>`;
+}
+
+function renderFaqTopics() {
+  const list = S.faq && S.faq.ok ? arr(S.faq.faq) : [];
+  const topics = [];
+  list.forEach(f => { if (!topics.includes(f.topic)) topics.push(f.topic); });
+  $("faqTopics").innerHTML = list.length ? [`<button type="button" class="chip" data-topic="" aria-pressed="${!S.fq.topic}">Усі</button>`]
+    .concat(topics.map(t => `<button type="button" class="chip" data-topic="${esc(t)}" aria-pressed="${S.fq.topic === t}">${esc(t)} <small>${list.filter(f => f.topic === t).length}</small></button>`)).join("") : "";
+}
+
+function renderFaqList() {
+  const box = $("faqList");
+  if (S.faqErr || !S.faq) {
+    box.innerHTML = S.faqErr ? `<div class="banner">Не вдалося завантажити базу питань. Натисніть «Оновити» вгорі.</div>` : `<div class="loading">Завантажую питання…</div>`;
+    $("faqCount").textContent = ""; $("faqReset").hidden = true; $("ask").hidden = true;
+    return;
+  }
+  if (S.faq.notReady) {
+    box.innerHTML = `<div class="empty">Базу питань ще не підключено.${S.me && S.me.isAdmin ? " Адмінам: запустіть testSetup в Apps Script (див. «00_Читай_мене»)." : ""}</div>`;
+    $("faqCount").textContent = ""; $("faqReset").hidden = true; $("ask").hidden = true;
+    return;
+  }
+  const terms = faqTerms(S.fq.q);
+  let list = arr(S.faq.faq).filter(f => (!S.fq.topic || f.topic === S.fq.topic) && faqMatches(f, terms));
+  if (terms.length) list = list.map((f, i) => [faqScore(f, terms), i, f]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).map(x => x[2]);
+  const saved = TERMS; TERMS = terms; HL_WHOLE = true;
+  const open = terms.length > 0 && list.length <= 4;
+  box.innerHTML = list.length ? list.map(f => qaHtml(f, open)).join("")
+    : `<div class="empty">Такого питання в базі ще немає.${S.fq.q ? ` <button type="button" class="linkbtn" data-askprefill>Запитати «${esc(S.fq.q.slice(0, 80))}»</button>` : ""}</div>`;
+  TERMS = saved; HL_WHOLE = false;
+  const any = !!(S.fq.q || S.fq.topic);
+  $("faqCount").textContent = any ? `Знайдено: ${list.length} з ${S.faq.faq.length}` : `Питань у базі: ${S.faq.faq.length}`;
+  $("faqReset").hidden = !any;
+  $("ask").hidden = false;
+}
+
+function renderAsk() {
+  if (!S.faq || !S.faq.ok || S.faq.notReady) return;
+  const rc = arr(S.faq.recipients);
+  const def = rc.filter(r => r.def);
+  const names = joinNames(shortNames((def.length ? def : rc).map(r => r.name)));
+  $("askIntro").textContent = rc.length
+    ? `Запитайте, це нормально і навіть корисно. Лист отримають ${names}${rc.length > 1 ? " (зайвих можна зняти галочкою)" : ""}. Хтось із них відповість вам на пошту. А якщо питання може знадобитись іншим, додамо його в базу, щоб наступному вже не довелося шукати.`
+    : "Список адресатів поки порожній — адміни ще його не заповнили.";
+  $("askTo").innerHTML = rc.map(r => `<label><input type="checkbox" data-rc="${esc(r.id)}"${S.ask.to.has(r.id) ? " checked" : ""}> ${esc(r.name)}</label>`).join("");
+  $("askText").maxLength = S.faq.maxLen || 2000;
+  askLenUpdate();
+}
+
+function askLenUpdate() {
+  const max = (S.faq && S.faq.maxLen) || 2000, n = $("askText").value.length;
+  const el = $("askLen");
+  el.textContent = n > max * 0.8 ? `${n} / ${max}` : "";
+  el.className = "ask-len" + (n > max ? " over" : "");
+}
+
+// Схожі питання з бази, поки людина пише
+function askSimilar() {
+  const box = $("askSimilar");
+  const words = faqTerms($("askText").value).filter(t => t.length >= 3);
+  if (!S.faq || !S.faq.ok || words.length < 1) { box.hidden = true; return; }
+  const scored = arr(S.faq.faq).map(f => {
+    let s = 0; words.forEach(w => { if (f._q.indexOf(w) >= 0) s += 2; else if (f._all.indexOf(w) >= 0) s += 1; });
+    return [s, f];
+  }).filter(x => x[0] >= Math.min(3, words.length + 1)).sort((a, b) => b[0] - a[0]).slice(0, 3);
+  box.hidden = !scored.length;
+  box.innerHTML = scored.length ? `<b>Можливо, відповідь уже є:</b><ul>${scored.map(([, f]) => `<li><button type="button" class="linkbtn" data-faq="${esc(f.id)}">${esc(f.q)}</button></li>`).join("")}</ul>` : "";
+}
+
+function openFaq(id) {
+  S.fq = { q: "", topic: "" }; $("fq").value = "";
+  renderFaqTopics(); renderFaqList(); switchTab("faq");
+  const el = document.getElementById("faq-" + id);
+  if (!el) return;
+  el.querySelector("details").open = true;
+  el.scrollIntoView({ behavior: "smooth", block: "center" });
+  el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1600);
+}
+
+function askStatus(text, err) { const s = $("askStatus"); s.textContent = text || ""; s.className = "ask-status" + (err ? " err" : ""); }
+
+async function sendQuestion() {
+  if (S.ask.sending) return;
+  const text = $("askText").value.trim();
+  const max = (S.faq && S.faq.maxLen) || 2000;
+  if (text.length < 5) { askStatus("Напишіть питання трохи докладніше.", true); $("askText").focus(); return; }
+  if (text.length > max) { askStatus(`Питання задовге: до ${max} знаків.`, true); return; }
+  const to = [...S.ask.to];
+  if (!to.length) { askStatus("Позначте хоча б одного адресата.", true); return; }
+  S.ask.sending = true; $("askSend").disabled = true; askStatus("Надсилаю…");
+  let r;
+  try { r = await api("askQuestion", { text, to }); } catch (e) { r = null; }
+  S.ask.sending = false; $("askSend").disabled = false;
+  if (r && r.ok) {
+    askStatus("");
+    $("askForm").hidden = true;
+    const d = $("askDone");
+    d.hidden = false;
+    d.innerHTML = `<b>Готово, питання надіслано: ${esc(shortNames(r.sentTo).join(", "))}.</b> Відповідь прийде на вашу пошту. Дякуємо: саме з таких питань база і росте. ` +
+      `<button type="button" class="linkbtn" id="askAgain">Запитати ще</button>`;
+    $("askText").value = ""; $("askSimilar").hidden = true; askLenUpdate();
+    return;
+  }
+  if (r && r.error === "AUTH_REQUIRED") {
+    askStatus(r.denied ? "Цієї адреси немає в списку доступу." : "Сесія завершилася, питання не надіслано. Скопіюйте текст, натисніть «Оновити» вгорі й надішліть ще раз.", true);
+    return;
+  }
+  askStatus((r && (r.error === "INVALID" || r.error === "LIMIT" || r.error === "NOT_READY") && r.message) || "Не вдалося надіслати. Спробуйте ще раз за хвилину.", true);
+}
+
+function renderFaqAll() { prepareFaq(); renderFaqTopics(); renderFaqList(); renderAsk(); }
+
+async function loadFaq(promise) {
+  let r;
+  try { r = await (promise || api("getFaq")); } catch (e) { r = null; }
+  if (!S.data) return; // поки чекали — вийшли
+  if (r && r.ok) { S.faq = r; S.faqErr = false; }
+  else if (r && r.error === "AUTH_REQUIRED") return;
+  else if (!S.faq) S.faqErr = true;
+  renderFaqAll();
+}
+
+// ══ ДОКУМЕНТИ ═══════════════════════════════════════════
+S.docs = null; S.docsQ = "";
+const EXT_CLS = { pdf: "pdf", doc: "doc", docx: "doc", gdoc: "doc", rtf: "doc", odt: "doc", xls: "xls", xlsx: "xls", gsheet: "xls", csv: "xls", ppt: "ppt", pptx: "ppt", gslides: "ppt", png: "img", jpg: "img", jpeg: "img", svg: "img", gif: "img", tif: "img", ai: "img" };
+const EXT_TXT = { gdoc: "DOC", gsheet: "SHEET", gslides: "SLIDES", gform: "FORM" };
+const baseName = (n, ext) => ext && !EXT_TXT[ext] ? String(n).replace(new RegExp("\\." + ext + "$", "i"), "") : String(n);
+
+async function loadDocs(fresh) {
+  $("docsBody").innerHTML = `<div class="loading">${fresh ? "Перечитую теки на Диску…" : "Завантажую перелік документів…"}</div>`;
+  let r;
+  try { r = await api("getDocs", fresh ? { fresh: true } : {}); } catch (e) { r = null; }
+  if (S.tab !== "docs" && !S.docs) { /* відкриють — завантажимо знову */ }
+  if (r && r.ok) { S.docs = r; renderDocs(); return; }
+  if (r && r.error === "AUTH_REQUIRED") { forget("Сесія завершилася. Увійдіть ще раз."); return; }
+  $("docsBody").innerHTML = `<div class="banner">Не вдалося завантажити перелік документів. Спробуйте «Оновити перелік» за хвилину.</div>` +
+    `<button type="button" class="btn" id="docsFresh">Оновити перелік</button>`;
+}
+
+function docLi(d, locked) {
+  const u = safeUrl(d.url), ext = String(d.ext || "").toLowerCase();
+  const badge = `<span class="ext ${EXT_CLS[ext] || ""}">${esc((EXT_TXT[ext] || ext || "файл").toUpperCase().slice(0, 6))}</span>`;
+  const name = hl(baseName(d.name, ext));
+  const need = locked ? accessMailto(d.name) : "";
+  return `<li>${u ? `<a class="doc" href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="${esc(d.name)}">${badge}${name}</a>` : `<span class="doc">${badge}${name}</span>`}` +
+    (need ? `<a class="need" href="${esc(need)}" title="Напишіть ${esc(accessWho())}: лист із назвою документа в темі">🔒 Потрібний доступ?</a>` : "") + `</li>`;
+}
+
+function renderDocs() {
+  if (!S.docs) return;
+  const terms = norm(S.docsQ).split(/\s+/).filter(Boolean);
+  const saved = TERMS; TERMS = terms;
+  const hit = d => terms.every(t => norm(d.name + " " + d.folder).indexOf(t) >= 0);
+  let total = 0, shown = 0;
+  const groups = arr(S.docs.groups).map(g => {
+    const items = arr(g.items);
+    total += items.length;
+    const vis = items.filter(hit);
+    shown += vis.length;
+    const head = `<h2>${esc(g.title)} <small>${terms.length ? `знайдено ${vis.length} з ${items.length}` : `${items.length} файлів`}</small>` +
+      (safeUrl(g.url) ? `<a href="${esc(safeUrl(g.url))}" target="_blank" rel="noopener noreferrer">Відкрити теку на Диску</a>` : "") + `</h2>`;
+    const need = g.locked ? accessMailto(g.title) : "";
+    const note = g.locked ? `<p class="doc-note">🔒 Доступ до цієї теки мають не всі. Потрібний доступ? ${need ? `<a href="${esc(need)}">Напишіть ${esc(accessWho())}</a>` : `Напишіть ${esc(accessWho())}`}.</p>` : "";
+    if (g.missing || g.error) return `<div class="doc-group">${head}<div class="empty">${g.missing ? "Теку ще не під'єднано." : "Теку зараз не вдалося прочитати."}${S.me && S.me.isAdmin ? " Адмінам: перевірте ID теки у властивостях скрипта." : ""}</div></div>`;
+    const byFolder = new Map();
+    vis.forEach(d => { const k = d.folder || ""; if (!byFolder.has(k)) byFolder.set(k, []); byFolder.get(k).push(d); });
+    const root = byFolder.get("") || [];
+    const folders = [...byFolder.keys()].filter(Boolean).sort((a, b) => a.localeCompare(b, "uk"));
+    const openAll = terms.length > 0;
+    const body = (root.length ? `<ul class="docs">${root.map(d => docLi(d, g.locked)).join("")}</ul>` : "") +
+      folders.map(f => `<details class="doc-folder"${openAll ? " open" : ""}><summary>${hl(f)}<small>${byFolder.get(f).length}</small></summary><ul class="docs">${byFolder.get(f).map(d => docLi(d, g.locked)).join("")}</ul></details>`).join("");
+    if (terms.length && !vis.length) return "";
+    return `<div class="doc-group${g.locked ? " locked" : ""}" data-group="${esc(g.key)}">${head}${note}${body || `<div class="empty">Тека порожня.</div>`}</div>`;
+  }).join("");
+  TERMS = saved;
+  const at = S.docs.at ? new Date(S.docs.at) : null;
+  $("docsBody").innerHTML = `<p class="lead">Документи з двох тек на Google Диску. Перелік оновлюється сам: те, що додали в теку, з'явиться тут протягом кількох хвилин${at && !isNaN(at) ? ` (перелік станом на ${at.toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" })})` : ""}.</p>
+    <div class="doc-tools"><div class="search">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="dq" type="search" autocomplete="off" placeholder="Назва документа або теки: статут, акт, брендбук…" value="${esc(S.docsQ)}"></div>
+      <button type="button" class="btn" id="docsFresh">Оновити перелік</button></div>
+    <div id="docsGroups">${groups || `<div class="empty">Нічого не знайдено${terms.length ? ` за «${esc(S.docsQ)}»` : ""}.</div>`}</div>`;
+}
+
+// Під час набору перемальовуємо лише перелік, поле пошуку лишається з фокусом
+function renderDocsGroupsOnly() {
+  const q = $("dq"); const pos = q ? q.selectionStart : null;
+  renderDocs();
+  const n = $("dq"); if (n) { n.focus(); if (pos !== null) n.setSelectionRange(pos, pos); }
+}
+
+// ══ АДРЕСАТИ ПИТАНЬ (лише адміни) ═══════════════════════
+S.rc = null;
+async function loadRecipients() {
+  $("rcptBody").innerHTML = `<div class="loading">Завантажую адресатів…</div>`;
+  let r;
+  try { r = await api("getRecipients"); } catch (e) { r = null; }
+  if (!r || !r.ok) { $("rcptBody").innerHTML = `<div class="banner">Не вдалося завантажити адресатів${r && r.error === "FORBIDDEN" ? ": немає прав адміністратора" : ""}.</div>`; return; }
+  S.rc = { rows: arr(r.rows).map(x => ({ name: x.name, email: x.email, def: !!x.def })), accessEmail: r.accessEmail || "", limit: r.limit || 10, faqUrl: r.faqUrl || "", dirty: false, status: null };
+  renderRecipients();
+}
+
+function rcProblems() {
+  const bad = new Set(), seen = {};
+  S.rc.rows.forEach((r, i) => {
+    const e = String(r.email || "").trim().toLowerCase(), n = String(r.name || "").trim();
+    if (!n && !e) return;
+    if (!n || !EMAIL_RE.test(e)) bad.add(i);
+    if (e) { if (seen[e] !== undefined) { bad.add(i); bad.add(seen[e]); } else seen[e] = i; }
+  });
+  return bad;
+}
+
+function renderRecipients(status) {
+  const rc = S.rc; if (!rc) return;
+  if (status) rc.status = status;
+  const st = rc.status;
+  const bad = rcProblems();
+  const faqUrl = safeUrl(rc.faqUrl);
+  $("rcptBody").innerHTML = `
+    <h2 class="sec-h">Адресати питань «Запитай у Миколи»</h2>
+    <p class="lead">Кому йдуть питання з форми «Не знайшли відповіді? Запитайте». «За умовчанням» — галочка в колег стоїть одразу, зняти її можна. Адреси бачать лише адміни; колеги бачать імена.
+      ${faqUrl ? `База питань і журнал надісланих — у <a href="${esc(faqUrl)}" target="_blank" rel="noopener noreferrer">таблиці «Запитай у Миколи»</a>.` : ""}</p>
+    <div class="team-tools">
+      <button type="button" class="btn primary" id="rcSave"${rc.dirty ? "" : " disabled"}>Зберегти</button>
+      <button type="button" class="btn" id="rcAdd">+ Додати адресата</button>
+      <span class="team-status${st && st.err ? " err" : ""}" id="rcStatus">${esc(st ? st.text : (rc.dirty ? "Є незбережені зміни" : `Адресатів: ${rc.rows.length}`))}</span>
+    </div>
+    <div class="mx-wrap"><table class="team">
+      <thead><tr><th>Ім'я та прізвище</th><th>Пошта</th><th>За умовчанням</th><th></th></tr></thead>
+      <tbody>${rc.rows.map((r, i) => `<tr class="${bad.has(i) ? "bad" : ""}">
+        <td><input data-ri="${i}" data-rf="name" value="${esc(r.name)}" maxlength="120" placeholder="Ім'я Прізвище"></td>
+        <td><input data-ri="${i}" data-rf="email" value="${esc(r.email)}" maxlength="200" placeholder="пошта" inputmode="email" autocomplete="off"></td>
+        <td class="c"><input type="checkbox" data-ri="${i}" data-rf="def"${r.def ? " checked" : ""} aria-label="За умовчанням"></td>
+        <td><button type="button" class="del" data-rdel="${i}" title="Видалити рядок" aria-label="Видалити рядок">✕</button></td></tr>`).join("")}</tbody>
+    </table></div>
+    ${bad.size ? `<p class="team-hint err">Позначені рядки: потрібне ім'я і правильна пошта; одна адреса — лише в одному рядку.</p>` : ""}
+    <div class="rc-settings">
+      <label>Кому писати про доступ до документів<input id="rcAccess" value="${esc(rc.accessEmail)}" maxlength="200" inputmode="email" autocomplete="off"></label>
+      <label>Ліміт питань на день від однієї людини<input id="rcLimit" type="number" min="1" max="100" value="${esc(rc.limit)}"></label>
+    </div>`;
+}
+
+function rcMark(text, err) { const s = $("rcStatus"); if (s) { s.textContent = text; s.className = "team-status" + (err ? " err" : ""); } }
+function rcDirty() { const rc = S.rc; rc.status = null; if (!rc.dirty) { rc.dirty = true; const b = $("rcSave"); if (b) b.disabled = false; } rcMark("Є незбережені зміни"); }
+
+async function saveRecipients() {
+  const rc = S.rc;
+  if (rcProblems().size) { renderRecipients({ text: "Виправте позначені рядки", err: true }); return; }
+  if (rc.accessEmail && !EMAIL_RE.test(rc.accessEmail.trim().toLowerCase())) { renderRecipients({ text: "Перевірте пошту для запитів на доступ", err: true }); return; }
+  const lim = parseInt(rc.limit, 10);
+  if (!(lim >= 1 && lim <= 100)) { renderRecipients({ text: "Ліміт — число від 1 до 100", err: true }); return; }
+  rcMark("Зберігаю…"); const b = $("rcSave"); if (b) b.disabled = true;
+  let r;
+  try { r = await api("saveRecipients", { rows: rc.rows, accessEmail: rc.accessEmail.trim(), limit: lim }); } catch (e) { r = null; }
+  if (r && r.ok) {
+    S.rc = { rows: arr(r.rows).map(x => ({ name: x.name, email: x.email, def: !!x.def })), accessEmail: r.accessEmail || "", limit: r.limit, faqUrl: r.faqUrl || "", dirty: false, status: null };
+    renderRecipients({ text: "Збережено ✓" });
+    S.ask.to = null; loadFaq();
+  } else if (r && r.error === "AUTH_REQUIRED") {
+    forget("Сесія завершилася. Увійдіть ще раз — незбережені зміни адресатів втрачено.");
+  } else {
+    renderRecipients({ text: (r && r.message) || "Не вдалося зберегти. Спробуйте ще раз.", err: true });
+    const b2 = $("rcSave"); if (b2) b2.disabled = false;
+  }
+}
+
 // ══ ПОДІЇ ═══════════════════════════════════════════════
 let qTimer = null;
 document.addEventListener("DOMContentLoaded", () => {
+  // «Запитай у Миколи»
+  let fqTimer = null;
+  $("fq").addEventListener("input", e => { clearTimeout(fqTimer); fqTimer = setTimeout(() => { S.fq.q = e.target.value; renderFaqList(); }, 120); });
+  $("faqTopics").addEventListener("click", e => {
+    const b = e.target.closest("[data-topic]"); if (!b) return;
+    S.fq.topic = b.dataset.topic; renderFaqTopics(); renderFaqList();
+  });
+  $("faqReset").addEventListener("click", () => { S.fq = { q: "", topic: "" }; $("fq").value = ""; renderFaqTopics(); renderFaqList(); });
+  let simTimer = null;
+  $("askText").addEventListener("input", () => { askLenUpdate(); askStatus(""); clearTimeout(simTimer); simTimer = setTimeout(askSimilar, 250); });
+  $("askText").addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendQuestion(); } });
+  $("askTo").addEventListener("change", e => {
+    const c = e.target.closest("[data-rc]"); if (!c) return;
+    c.checked ? S.ask.to.add(c.dataset.rc) : S.ask.to.delete(c.dataset.rc); askStatus("");
+  });
+  $("askSend").addEventListener("click", sendQuestion);
+  document.addEventListener("click", e => {
+    if (e.target.closest("[data-goask]")) { $("ask").scrollIntoView({ behavior: "smooth", block: "start" }); $("askText").focus({ preventScroll: true }); return; }
+    if (e.target.closest("[data-askprefill]")) { $("askText").value = S.fq.q; askLenUpdate(); askSimilar(); $("ask").scrollIntoView({ behavior: "smooth", block: "start" }); $("askText").focus({ preventScroll: true }); return; }
+    const f = e.target.closest("[data-faq]"); if (f) { openFaq(f.dataset.faq); return; }
+    if (e.target.closest("#askAgain")) { $("askDone").hidden = true; $("askForm").hidden = false; $("askText").focus(); }
+  });
+  // документи
+  let dqTimer = null;
+  $("docsBody").addEventListener("input", e => { if (e.target.id !== "dq") return; clearTimeout(dqTimer); dqTimer = setTimeout(() => { S.docsQ = e.target.value; renderDocsGroupsOnly(); }, 150); });
+  $("docsBody").addEventListener("click", e => { if (e.target.closest("#docsFresh")) loadDocs(true); });
+  // адресати (адміни)
+  $("rcptBody").addEventListener("input", e => {
+    const el = e.target;
+    if (el.id === "rcAccess") { S.rc.accessEmail = el.value; rcDirty(); return; }
+    if (el.id === "rcLimit") { S.rc.limit = el.value; rcDirty(); return; }
+    const i = el.dataset.ri, f = el.dataset.rf;
+    if (i === undefined || !f || !S.rc.rows[i]) return;
+    S.rc.rows[i][f] = f === "def" ? el.checked : el.value; rcDirty();
+  });
+  $("rcptBody").addEventListener("change", e => {
+    const el = e.target;
+    if (el.dataset && el.dataset.rf === "def" && S.rc.rows[el.dataset.ri]) { S.rc.rows[el.dataset.ri].def = el.checked; rcDirty(); }
+    if (S.rc) { const bad = rcProblems(); document.querySelectorAll("#rcptBody tbody tr").forEach((tr, i) => tr.classList.toggle("bad", bad.has(i))); }
+  });
+  $("rcptBody").addEventListener("click", e => {
+    if (e.target.closest("#rcSave")) { saveRecipients(); return; }
+    if (e.target.closest("#rcAdd")) {
+      S.rc.rows.push({ name: "", email: "", def: true }); S.rc.dirty = true; renderRecipients();
+      const ins = document.querySelectorAll('#rcptBody input[data-rf="name"]'); if (ins.length) ins[ins.length - 1].focus();
+      return;
+    }
+    const d = e.target.closest("[data-rdel]");
+    if (d) { S.rc.rows.splice(+d.dataset.rdel, 1); S.rc.dirty = true; renderRecipients(); }
+  });
+
   $("q").addEventListener("input", e => {
     clearTimeout(qTimer);
     qTimer = setTimeout(() => { S.f.q = e.target.value; TERMS = norm(S.f.q).split(/\s+/).filter(Boolean); renderPeople(); }, 120);
