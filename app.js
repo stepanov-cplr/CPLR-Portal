@@ -1,4 +1,4 @@
-/* Портал ЦППР: «Запитай у Миколи», документи, карта експертиз. Версія 1.4.
+/* Портал ЦППР: «Запитай у Миколи», документи, карта експертиз. Версія 1.5.
    Жодних даних у цьому файлі немає: усе приходить із сервера після входу. */
 "use strict";
 
@@ -85,9 +85,10 @@ function forget(msg, isErr) {
   S.teamRows = null; S.teamDirty = false;
   S.faq = null; S.faqErr = false; S.ask = { to: null, sending: false, find: "" }; S.docs = null; S.docsQ = ""; S.rc = null;
   S.ans = { open: "", edit: "", del: "", draft: {}, topic: {}, busy: false, status: {} }; S.openQ = new Set(); S.faqItems = []; S.faqOpenQ = [];
+  S.fix = { open: "", draft: {}, note: {}, status: {}, busy: false };
   S.fq = { q: "", topic: "" }; S.tab = "faq"; // S.pendingQ лишаємо: після повторного входу відкриємо питання з листа
-  ["faqList", "faqTopics", "askTo", "askIntro", "askSimilar", "askDone", "docsBody", "rcptBody", "openQ", "faqMine", "askMoreList"].forEach(id => $(id).innerHTML = "");
-  $("fq").value = ""; $("askText").value = ""; $("askFind").value = ""; $("askForm").hidden = false; $("askDone").hidden = true; $("ask").hidden = true; $("openQ").hidden = true; $("faqMine").hidden = true;
+  ["faqList", "faqTopics", "askTo", "askIntro", "askSimilar", "askSuggest", "askDone", "docsBody", "rcptBody", "openQ", "faqMine", "faqFlags", "askMoreList"].forEach(id => $(id).innerHTML = "");
+  $("fq").value = ""; $("askText").value = ""; $("askFind").value = ""; $("askForm").hidden = false; $("askDone").hidden = true; $("ask").hidden = true; $("openQ").hidden = true; $("faqMine").hidden = true; $("faqFlags").hidden = true; $("askSuggest").hidden = true;
   clearLocal();
   try { gisReady && google.accounts.id.disableAutoSelect(); } catch (e) {}
   showGate(msg, isErr);
@@ -663,9 +664,10 @@ S.ask = { to: null, sending: false, find: "" };
 S.ans = { open: "", edit: "", del: "", draft: {}, topic: {}, busy: false, status: {} };
 S.openQ = new Set();
 S.pendingQ = "";
+S.fix = { open: "", draft: {}, note: {}, status: {}, busy: false }; // «Це вже не так» (1.5)
 const safeUrl = u => /^https:\/\/(docs|drive)\.google\.com\//.test(String(u || "")) ? String(u) : "";
 const firstName = n => String(n || "").trim().split(/\s+/)[0] || "";
-const QID_RE = /^q[A-Za-z0-9]{6,20}$/;
+const QID_RE = /^[qf][A-Za-z0-9]{6,20}$/; // q… — питання колег, f… — відповідь із бази (1.5)
 const fmtDate = iso => { const d = iso ? new Date(iso) : null; return d && !isNaN(d) ? d.toLocaleDateString("uk-UA") : ""; };
 // «Микола, Андрій та Інеса»
 function joinNames(list) { list = arr(list); return list.length < 2 ? (list[0] || "") : list.slice(0, -1).join(", ") + " та " + list[list.length - 1]; }
@@ -693,7 +695,8 @@ function prepareFaq() {
   S.faqItems = arr(S.faq.faq).concat(arr(S.faq.threads).filter(t => arr(t.answers).length));
   S.faqOpenQ = arr(S.faq.threads).filter(t => !arr(t.answers).length);
   const rc = arr(S.faq.recipients);
-  if (!S.ask.to) S.ask.to = new Set(rc.filter(r => r.def).map(r => r.id));
+  // 1.5: галочок за умовчанням немає — людина сама вибирає, кого питати (портал підказує за картою експертиз)
+  if (!S.ask.to) S.ask.to = new Set();
   else S.ask.to = new Set([...S.ask.to].filter(id => rc.some(r => r.id === id)));
 }
 
@@ -755,8 +758,100 @@ function qaHtml(f, open) {
   const meta = [];
   if (arr(f.who).length) meta.push(`<div><div class="lbl">До кого</div><div class="people">${whoHtml(f.who)}</div></div>`);
   if (arr(f.docs).length) meta.push(`<div><div class="lbl">Документи</div><div class="doclist">${docsHtml(f.docs)}</div></div>`);
-  return `<article class="qa" id="faq-${esc(f.id)}"><details${open || S.openQ.has(f.id) ? " open" : ""} data-qid="${esc(f.id)}"><summary><span class="qa-q">${hl(f.q)}</span><span class="qa-topic">${esc(f.topic)}</span></summary>
-    <div class="qa-body"><div class="qa-a">${richText(f.a)}</div>${meta.length ? `<div class="qa-meta">${meta.join("")}</div>` : ""}</div></details></article>`;
+  const fixing = S.fix.open === f.id;
+  const info = fixInfo(f), acts = fixActions(f, false);
+  const foot = info || acts || S.fix.status[f.id] ? `<div class="fix-foot">${info ? `<span class="fix-info">${info}</span>` : ""}${acts}${fixStatus(f.id)}</div>` : "";
+  return `<article class="qa${f.flag ? " flagged" : ""}" id="faq-${esc(f.id)}"><details${open || fixing || S.openQ.has(f.id) ? " open" : ""} data-qid="${esc(f.id)}"><summary><span class="qa-q">${hl(f.q)}</span>${f.flag ? FLAG_BADGE : ""}<span class="qa-topic">${esc(f.topic)}</span></summary>
+    <div class="qa-body">${fixing ? fixFormHtml(f, f.a, true) : `<div class="qa-a">${richText(f.a)}</div>${flagHtml(f)}`}${meta.length ? `<div class="qa-meta">${meta.join("")}</div>` : ""}${fixing ? "" : foot}</div></details></article>`;
+}
+
+// ── «Це вже не так» (1.5): виправити може будь-хто з команди або лише позначити; усе пишеться в «Журнал змін» ──
+const FLAG_BADGE = `<span class="badge warn">можливо, застаріло</span>`;
+function flagHtml(x) {
+  if (!x.flag) return "";
+  const f = x.flag;
+  return `<div class="flag" role="note"><strong>Можливо, вже не так.</strong> ${nameLink(f.who)}${f.date ? ", " + esc(fmtDate(f.date)) : ""}: «${hl(f.note)}»
+    <span class="flag-act"><button type="button" class="linkbtn small" data-fixopen="${esc(x.id)}">Виправити</button><button type="button" class="linkbtn small" data-fixok="${esc(x.id)}">Відповідь чинна</button></span></div>`;
+}
+// «виправлено: Ольга Виноградова, 12.12.2026» або «перевірено: …» — що пізніше
+function fixInfo(x) {
+  const t = d => d && d.date ? new Date(d.date).getTime() || 0 : 0;
+  const last = x.okBy && t(x.okBy) >= t(x.fixed) ? ["перевірено", x.okBy] : x.fixed ? ["виправлено", x.fixed] : null;
+  return last ? `${last[0]}: ${esc(last[1].who)}${last[1].date ? ", " + esc(fmtDate(last[1].date)) : ""}` : "";
+}
+function fixActions(x, own) {
+  if (S.fix.open === x.id || !S.faq) return "";
+  const b = [];
+  if (!own) b.push(`<button type="button" class="linkbtn small" data-fixopen="${esc(x.id)}" title="Виправити або позначити, що відповідь застаріла">Це вже не так</button>`);
+  if (S.faq.reviewer && !x.flag) b.push(`<button type="button" class="linkbtn small" data-fixok="${esc(x.id)}" title="Перевірено: відповідь чинна (дата перевірки запишеться в журнал)">Перевірено</button>`);
+  return b.join("");
+}
+function fixStatus(id) { const st = S.fix.status[id]; return st && S.fix.open !== id ? `<span class="ask-status${st.err ? " err" : ""}" role="status">${esc(st.text)}</span>` : ""; }
+function fixFormHtml(x, current, isBase) {
+  const k = x.id, st = S.fix.status[k];
+  const max = (S.faq && S.faq.maxAnswer) || 5000, maxN = (S.faq && S.faq.maxNote) || 500;
+  return `<div class="fix-form" data-fixform="${esc(k)}">
+    <div class="fix-h">Це вже не так</div>
+    <label class="fix-l" for="fixText-${esc(k)}">Як правильно зараз</label>
+    <textarea id="fixText-${esc(k)}" data-fixdraft="${esc(k)}" rows="5" maxlength="${max}">${esc(S.fix.draft[k] !== undefined ? S.fix.draft[k] : current)}</textarea>
+    <label class="fix-l" for="fixNote-${esc(k)}">Що змінилося <small>(для «Лише позначити» — обов'язково)</small></label>
+    <input id="fixNote-${esc(k)}" type="text" data-fixnote="${esc(k)}" maxlength="${maxN}" placeholder="Наприклад: з грудня акти підписує Андрій" value="${esc(S.fix.note[k] || "")}">
+    <p class="ans-note">Виправлення одразу з'явиться в базі з вашим іменем і запишеться в журнал змін; ${isBase ? "той, хто переглядає базу," : "автор відповіді"} отримає лист. Не знаєте, як правильно? «Лише позначити»: біля відповіді з'явиться позначка з вашим коментарем, і її перевірять.</p>
+    <div class="ask-actions"><button type="button" class="btn primary" data-fixsave="${esc(k)}"${S.fix.busy ? " disabled" : ""}>Зберегти виправлення</button>
+      <button type="button" class="btn" data-fixflag="${esc(k)}"${S.fix.busy ? " disabled" : ""}>Лише позначити</button>
+      <button type="button" class="btn" data-fixcancel>Скасувати</button>
+      <span class="ask-status${st && st.err ? " err" : ""}" role="status">${esc(st ? st.text : "")}</span></div></div>`;
+}
+function fixTarget(id) {
+  if (!S.faq) return null;
+  const f = arr(S.faq.faq).find(x => x.id === id);
+  if (f) return { x: f, text: f.a, base: true, qid: f.id };
+  for (const t of arr(S.faq.threads)) { const a = arr(t.answers).find(y => y.id === id); if (a) return { x: a, text: a.text, base: false, qid: t.id }; }
+  return null;
+}
+async function sendFix(id, mode) {
+  if (S.fix.busy) return;
+  const tg = fixTarget(id); if (!tg) return;
+  const payload = { target: id, mode, base: tg.text };
+  const note = String(S.fix.note[id] || "").trim();
+  const fail = m => { S.fix.status[id] = { text: m, err: true }; rerenderFaq(); };
+  if (mode === "fix") {
+    const text = String(S.fix.draft[id] !== undefined ? S.fix.draft[id] : tg.text).trim();
+    if (text.length < 2) return fail("Напишіть, як правильно зараз. Якщо не знаєте — натисніть «Лише позначити».");
+    if (text === String(tg.text).trim()) return fail("Текст не змінився. Виправте його або натисніть «Лише позначити».");
+    payload.text = text;
+  }
+  if (mode === "flag" && note.length < 3) { fail("Напишіть коротко в полі «Що змінилося», що саме вже не так."); const n = document.getElementById("fixNote-" + id); if (n) n.focus(); return; }
+  if (note && mode !== "ok") payload.note = note;
+  S.fix.busy = true; S.fix.status[id] = { text: mode === "ok" ? "Записую…" : "Зберігаю…" }; rerenderFaq();
+  let r;
+  try { r = await api("fixAnswer", payload); } catch (e) { r = null; }
+  S.fix.busy = false;
+  if (r && r.ok) {
+    if (r.item) S.faq.faq = arr(S.faq.faq).map(f => f.id === r.item.id ? r.item : f);
+    if (r.thread) putThread(r.thread);
+    S.openQ.add(tg.qid);
+    delete S.fix.draft[id]; delete S.fix.note[id]; S.fix.open = "";
+    S.fix.status[id] = { text: mode === "fix" ? "Виправлено ✓ Записано в журнал." : mode === "flag" ? "Позначено ✓ Відповідь перевірять." : "Записано: відповідь чинна ✓" };
+    rerenderFaq();
+    const el = document.getElementById("faq-" + tg.qid);
+    if (el) { el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1600); }
+    return;
+  }
+  fail(r && r.error === "AUTH_REQUIRED" ? "Сесія завершилася — нічого не збережено. Скопіюйте текст, натисніть «Оновити» вгорі й спробуйте ще раз."
+    : (r && r.message) || "Не вдалося зберегти. Спробуйте ще раз за хвилину.");
+}
+// Позначені «застаріло» — угорі для тих, хто переглядає базу, і для авторів позначених відповідей
+function renderFaqFlags() {
+  const box = $("faqFlags");
+  const list = [];
+  if (S.faq && S.faq.ok) {
+    arr(S.faq.faq).forEach(f => { if (f.flag && S.faq.reviewer) list.push({ q: f.q, go: f.id }); });
+    arr(S.faq.threads).forEach(t => arr(t.answers).forEach(a => { if (a.flag && (S.faq.reviewer || a.mine)) list.push({ q: t.q, go: t.id, mine: a.mine }); }));
+  }
+  box.hidden = !list.length;
+  box.innerHTML = list.length ? `<b>Позначено «можливо, вже не так»: ${list.length}.</b> Виправте або натисніть «Відповідь чинна»: ` +
+    list.slice(0, 5).map(x => `<button type="button" class="linkbtn" data-goq="${esc(x.go)}">«${esc(x.q.length > 70 ? x.q.slice(0, 70) + "…" : x.q)}»</button>${x.mine ? " (ваша відповідь)" : ""}`).join(", ") + (list.length > 5 ? ` і ще ${list.length - 5}` : "") : "";
 }
 
 // ── питання колег (1.4) ──
@@ -799,19 +894,22 @@ function answerHtml(t, a) {
           : `<button type="button" class="linkbtn danger" data-ansdel="${esc(a.id)}">Видалити</button>`}
         <span class="ask-status${st && st.err ? " err" : ""}" role="status">${esc(st ? st.text : "")}</span></div></li>`;
   }
-  return `<li class="ans" id="ans-${esc(a.id)}"><div class="qa-a">${richText(a.text)}</div>${by}${a.canEdit ? ` <button type="button" class="linkbtn small" data-ansedit="${esc(a.id)}">Виправити</button>` : ""}</div></li>`;
+  if (S.fix.open === a.id) return `<li class="ans editing" id="ans-${esc(a.id)}">${fixFormHtml(a, a.text, false)}</li>`;
+  const info = fixInfo(a);
+  return `<li class="ans${a.flag ? " flagged" : ""}" id="ans-${esc(a.id)}"><div class="qa-a">${richText(a.text)}</div>${flagHtml(a)}${by}${info ? ` <span class="fix-info">· ${info}</span>` : ""}${a.canEdit ? ` <button type="button" class="linkbtn small" data-ansedit="${esc(a.id)}">Виправити</button>` : ""}${fixActions(a, a.mine)}${fixStatus(a.id)}</div></li>`;
 }
 
 function threadHtml(t, open) {
   const answers = arr(t.answers);
-  const isOpen = open || S.openQ.has(t.id) || S.ans.open === t.id || answers.some(a => a.id === S.ans.edit);
+  const isOpen = open || S.openQ.has(t.id) || S.ans.open === t.id || answers.some(a => a.id === S.ans.edit || a.id === S.fix.open);
   const to = arr(t.to).length ? ` · кому: ${arr(t.to).map(esc).join(", ")}` : "";
   const waitsMe = t.toMe && !answers.some(a => a.mine);
   const badge = waitsMe ? `<span class="badge">питання до вас</span>` : "";
   // на власне питання без відповідей кнопки немає: чекаємо колег
   const action = S.ans.open === t.id ? ansFormHtml(t)
     : t.canAnswer && !(t.mine && !answers.length) ? `<button type="button" class="btn ${answers.length ? "" : "primary"}" data-ansopen="${esc(t.id)}">${answers.length ? "Додати відповідь" : "Відповісти"}</button>` : "";
-  return `<article class="qa thread${waitsMe ? " tome" : ""}" id="faq-${esc(t.id)}"><details${isOpen ? " open" : ""} data-qid="${esc(t.id)}"><summary><span class="qa-q">${hl(t.q)}</span>${badge}<span class="qa-topic">${esc(answers.length ? t._topic : "без відповіді")}</span></summary>
+  const flagged = answers.some(a => a.flag);
+  return `<article class="qa thread${waitsMe ? " tome" : ""}${flagged ? " flagged" : ""}" id="faq-${esc(t.id)}"><details${isOpen ? " open" : ""} data-qid="${esc(t.id)}"><summary><span class="qa-q">${hl(t.q)}</span>${badge}${flagged ? FLAG_BADGE : ""}<span class="qa-topic">${esc(answers.length ? t._topic : "без відповіді")}</span></summary>
     <div class="qa-body"><div class="qa-asked">Питає ${nameLink(t.author)}${t.date ? ` · ${esc(fmtDate(t.date))}` : ""}${to}</div>
       ${answers.length ? `<ol class="answers">${answers.map(a => answerHtml(t, a)).join("")}</ol>` : ""}
       ${action ? `<div class="ans-action">${action}</div>` : ""}</div></details></article>`;
@@ -851,7 +949,7 @@ function renderFaqList() {
   const box = $("faqList");
   if (S.faqErr || !S.faq) {
     box.innerHTML = S.faqErr ? `<div class="banner">Не вдалося завантажити базу питань. Натисніть «Оновити» вгорі.</div>` : `<div class="loading">Завантажую питання…</div>`;
-    $("faqCount").textContent = ""; $("faqReset").hidden = true; $("ask").hidden = true; $("openQ").hidden = true; $("faqMine").hidden = true;
+    $("faqCount").textContent = ""; $("faqReset").hidden = true; $("ask").hidden = true; $("openQ").hidden = true; $("faqMine").hidden = true; $("faqFlags").hidden = true;
     return;
   }
   if (S.faq.notReady) {
@@ -872,7 +970,7 @@ function renderFaqList() {
   $("faqCount").textContent = any ? `Знайдено: ${list.length} з ${total}` : `Питань у базі: ${total}`;
   $("faqReset").hidden = !any;
   $("ask").hidden = false;
-  renderOpenQ(); renderFaqMine();
+  renderOpenQ(); renderFaqMine(); renderFaqFlags();
 }
 
 function rcLabel(r) { return `<label><input type="checkbox" data-rc="${esc(r.id)}"${S.ask.to.has(r.id) ? " checked" : ""}> ${esc(r.name)}</label>`; }
@@ -880,14 +978,18 @@ function renderAsk() {
   if (!S.faq || !S.faq.ok || S.faq.notReady) return;
   const rc = arr(S.faq.recipients);
   const def = rc.filter(r => r.def), others = rc.filter(r => !r.def);
-  const names = joinNames(shortNames((def.length ? def : rc.slice(0, 3)).map(r => r.name)));
+  const names = joinNames(shortNames(def.map(r => r.name)));
+  // 1.5: галочок за умовчанням немає; «Адресати» — запасний варіант «не знаєте, кого питати»
   $("askIntro").textContent = rc.length
-    ? (def.length ? `За умовчанням лист отримають ${names}${def.length > 1 ? " (зайвих можна зняти галочкою)" : ""}, а можна запитати будь-кого з команди. ` : "Позначте, кого запитати: можна будь-кого з команди. ") +
-      "Відповідь прийде вам на пошту й одразу з'явиться в базі, щоб наступному вже не довелося шукати."
+    ? "Позначте, кого запитати: можна будь-кого з команди. Поки ви пишете, портал підкаже, хто з колег знає тему (за картою експертиз)." +
+      (def.length ? ` Не знаєте, кого питати, — ${def.length > 1 ? names + " підкажуть" : names + " підкаже"}.` : "") +
+      " Відповідь прийде вам на пошту й одразу з'явиться в базі, щоб наступному вже не довелося шукати."
     : "Список колег з поштою поки порожній — адміни ще його не заповнили.";
-  // зверху — адресати за умовчанням і всі, кого вже позначили
-  const top = def.concat(others.filter(r => S.ask.to.has(r.id)));
-  $("askTo").innerHTML = top.map(rcLabel).join("");
+  // зверху — «не знаєте, кого питати» і всі, кого вже позначили
+  const extra = others.filter(r => S.ask.to.has(r.id));
+  $("askTo").innerHTML = (def.length ? `<span class="rc-hint">Не знаєте, кого питати:</span>` : "") + def.map(rcLabel).join("") +
+    (extra.length ? `<span class="rc-hint mine">Ви позначили:</span>` + extra.map(rcLabel).join("") : "");
+  askSuggest();
   const f = norm(S.ask.find);
   $("askMore").hidden = !others.length;
   $("askMoreN").textContent = others.length ? String(others.length) : "";
@@ -914,6 +1016,71 @@ function askSimilar() {
   }).filter(x => x[0] >= Math.min(3, words.length + 1)).sort((a, b) => b[0] - a[0]).slice(0, 3);
   box.hidden = !scored.length;
   box.innerHTML = scored.length ? `<b>Можливо, відповідь уже є:</b><ul>${scored.map(([, f]) => `<li><button type="button" class="linkbtn" data-faq="${esc(f.id)}">${esc(f.q)}</button></li>`).join("")}</ul>` : "";
+}
+
+// ── «Можливо, знають» (1.5): хто з колег знає тему — за картою експертиз і «До кого» у схожих питаннях бази ──
+const STOP = new Set(("як де що хто коли чому чи можна треба потрібно мені нам вам мене його її їх цей ця це ці той та те для про при від " +
+  "до на за під над між або але ще вже також лише тільки якщо щоб куди звідки який яка яке які якого якої яку будь хтось щось взяти " +
+  "зробити бути буде маю має мають можу може можете скажіть підкажіть ласка дякую колеги колего привіт добрий день наш наша наше наші " +
+  "свій своя своє свої все всі усі усе там тут так ось отже потім зараз сьогодні завтра вчора").split(" "));
+const SUGGEST_FIELDS = [["topics", "звертатися", 5], ["adminQ", "адмінпитання", 4], ["faq", "часто питають", 4], ["adjacent", "суміжне", 3],
+  ["comms", "комунікації", 2], ["tools", "інструменти", 2], ["now", "зараз працює над", 1], ["dirs", "напрям", 1]];
+function suggestWords(text) {
+  return norm(text).replace(/[«»"“”„.,!?:;()\[\]\/\\+=*&%#№_-]/g, " ").split(/\s+/).filter(w => w.length >= 3 && !STOP.has(w)).map(stem).filter(w => w.length >= 3);
+}
+// Слово з початку: «акт» знаходить «акти», але не «контакти»
+const LETTER = /[a-zа-яіїєґ'0-9]/;
+function wordAt(hay, w) {
+  for (let i = hay.indexOf(w); i >= 0; i = hay.indexOf(w, i + 1)) if (i === 0 || !LETTER.test(hay[i - 1])) return i;
+  return -1;
+}
+function suggestPeople(text) {
+  const words = suggestWords(text);
+  if (!words.length || !S.people.length || !S.faq) return [];
+  const rcByKey = new Map(arr(S.faq.recipients).map(r => [personKey(r.name), r]));
+  const meKey = S.me && S.me.name ? personKey(S.me.name) : "";
+  // «До кого» у схожих питаннях бази — сильна підказка
+  const whoBoost = new Map();
+  arr(S.faq.faq).forEach(f => {
+    if (!f._q) return;
+    let s = 0; words.forEach(w => { s += wordAt(f._q, w) >= 0 ? 2 : wordAt(f._all, w) >= 0 ? 1 : 0; });
+    if (s >= Math.min(3, words.length + 1)) arr(f.who).forEach(n => { const k = personKey(n); whoBoost.set(k, Math.max(whoBoost.get(k) || 0, s)); });
+  });
+  const out = [];
+  S.people.forEach(p => {
+    const key = personKey(p.name), r = rcByKey.get(key);
+    if (!r || key === meKey) return;
+    const val = { topics: p.topics, adminQ: arr(p.adminQ).join("; "), faq: p.faq, adjacent: p.adjacent, comms: arr(p.comms).join("; "),
+      tools: [p.adminTools, p.commsTools].filter(Boolean).join("; "), now: p.now, dirs: arr(p.dirs).map(d => DIR_SHORT[d] || d).concat(arr(p.dirsOther)).join("; ") };
+    let s = 0, best = null;
+    words.forEach(w => {
+      for (const [k, label, wt] of SUGGEST_FIELDS) {
+        const v = String(val[k] || "");
+        if (v && wordAt(norm(v), w) >= 0) { s += wt; if (!best || wt > best.wt) best = { label, v, w, wt }; break; }
+      }
+    });
+    const wb = whoBoost.get(key) || 0;
+    if (wb) s += 6;
+    if (s < 4 || (!wb && (!best || best.wt < 3))) return;
+    out.push({ r, s, best, wb });
+  });
+  return out.sort((a, b) => b.s - a.s).slice(0, 4);
+}
+// Шматок поля, де знайшлося слово: «…Paperless, акти, табелі…»
+function suggestWhy(x) {
+  if (!x.best) return "у базі — «До кого» для схожого питання";
+  const parts = x.best.v.split(/\s*(?:;|\n|•)\s*/).filter(Boolean);
+  let part = parts.find(t => wordAt(norm(t), x.best.w) >= 0) || x.best.v;
+  if (part.length > 90) { const i = Math.max(0, wordAt(norm(part), x.best.w) - 35); part = (i ? "…" : "") + part.slice(i, i + 85).trim() + "…"; }
+  return x.best.label + ": " + part;
+}
+function askSuggest() {
+  const box = $("askSuggest");
+  if (!box) return;
+  const list = suggestPeople($("askText").value);
+  box.hidden = !list.length;
+  box.innerHTML = list.length ? `<div class="sg-h">Можливо, знають <small>(за картою експертиз)</small></div>` +
+    list.map(x => `<div class="sg"><label><input type="checkbox" data-rc="${esc(x.r.id)}"${S.ask.to.has(x.r.id) ? " checked" : ""}> <strong>${esc(x.r.name)}</strong></label> <small>${esc(suggestWhy(x))}</small></div>`).join("") : "";
 }
 
 function openFaq(id, opts) {
@@ -971,7 +1138,7 @@ async function sendQuestion() {
     d.hidden = false;
     d.innerHTML = `<b>Готово, питання надіслано: ${esc(shortNames(r.sentTo).join(", "))}.</b> Воно вже в базі, у блоці «Чекають на відповідь». Відповідь прийде вам на пошту. Дякуємо: саме з таких питань база і росте. ` +
       `<button type="button" class="linkbtn" id="askAgain">Запитати ще</button>`;
-    $("askText").value = ""; $("askSimilar").hidden = true; askLenUpdate();
+    $("askText").value = ""; $("askSimilar").hidden = true; $("askSuggest").hidden = true; S.ask.to = new Set(); renderAsk(); askLenUpdate();
     return;
   }
   if (r && r.error === "AUTH_REQUIRED") {
@@ -1132,10 +1299,15 @@ async function loadRecipients() {
   let r;
   try { r = await api("getRecipients"); } catch (e) { r = null; }
   if (!r || !r.ok) { $("rcptBody").innerHTML = `<div class="banner">Не вдалося завантажити адресатів${r && r.error === "FORBIDDEN" ? ": немає прав адміністратора" : ""}.</div>`; return; }
-  S.rc = { rows: arr(r.rows).map(x => ({ name: x.name, email: x.email, def: !!x.def })), accessEmail: r.accessEmail || "", limit: r.limit || 10, faqUrl: r.faqUrl || "", dirty: false, status: null };
+  S.rc = rcState(r);
   renderRecipients();
 }
 
+function rcState(r) {
+  return { rows: arr(r.rows).map(x => ({ name: x.name, email: x.email, def: !!x.def })), accessEmail: r.accessEmail || "", limit: r.limit || 10, faqUrl: r.faqUrl || "",
+    reviewEmail: r.reviewEmail || "", remindEmail: r.remindEmail || "", reminders: r.reminders, dirty: false, status: null };
+}
+const badList = v => String(v || "").split(/[\s,;]+/).filter(e => e && !EMAIL_RE.test(e.toLowerCase()));
 function rcProblems() {
   const bad = new Set(), seen = {};
   S.rc.rows.forEach((r, i) => {
@@ -1154,8 +1326,8 @@ function renderRecipients(status) {
   const bad = rcProblems();
   const faqUrl = safeUrl(rc.faqUrl);
   $("rcptBody").innerHTML = `
-    <h2 class="sec-h">Адресати питань за умовчанням</h2>
-    <p class="lead">Запитати через форму «Не знайшли відповіді? Запитайте» можна будь-кого з «Команди», у кого є пошта. Ті, хто тут, стоять у формі першими; «За умовчанням» — галочка в колег стоїть одразу, зняти її можна. Адреси бачать лише адміни; колеги бачать імена.
+    <h2 class="sec-h">Адресати питань: «не знаєте, кого питати»</h2>
+    <p class="lead">Запитати через форму «Не знайшли відповіді? Запитайте» можна будь-кого з «Команди», у кого є пошта. Галочок за умовчанням немає: портал підказує, хто знає тему, за картою експертиз. Ті, у кого тут позначено «Показувати першими», стоять у формі під написом «Не знаєте, кого питати». Адреси бачать лише адміни; колеги бачать імена.
       ${faqUrl ? `База питань і журнал надісланих — у <a href="${esc(faqUrl)}" target="_blank" rel="noopener noreferrer">таблиці «Запитай у Миколи»</a>.` : ""}</p>
     <div class="team-tools">
       <button type="button" class="btn primary" id="rcSave"${rc.dirty ? "" : " disabled"}>Зберегти</button>
@@ -1163,18 +1335,21 @@ function renderRecipients(status) {
       <span class="team-status${st && st.err ? " err" : ""}" id="rcStatus">${esc(st ? st.text : (rc.dirty ? "Є незбережені зміни" : `Адресатів: ${rc.rows.length}`))}</span>
     </div>
     <div class="mx-wrap"><table class="team">
-      <thead><tr><th>Ім'я та прізвище</th><th>Пошта</th><th>За умовчанням</th><th></th></tr></thead>
+      <thead><tr><th>Ім'я та прізвище</th><th>Пошта</th><th>Показувати першими</th><th></th></tr></thead>
       <tbody>${rc.rows.map((r, i) => `<tr class="${bad.has(i) ? "bad" : ""}">
         <td><input data-ri="${i}" data-rf="name" value="${esc(r.name)}" maxlength="120" placeholder="Ім'я Прізвище"></td>
         <td><input data-ri="${i}" data-rf="email" value="${esc(r.email)}" maxlength="200" placeholder="пошта" inputmode="email" autocomplete="off"></td>
-        <td class="c"><input type="checkbox" data-ri="${i}" data-rf="def"${r.def ? " checked" : ""} aria-label="За умовчанням"></td>
+        <td class="c"><input type="checkbox" data-ri="${i}" data-rf="def"${r.def ? " checked" : ""} aria-label="Показувати першими"></td>
         <td><button type="button" class="del" data-rdel="${i}" title="Видалити рядок" aria-label="Видалити рядок">✕</button></td></tr>`).join("")}</tbody>
     </table></div>
     ${bad.size ? `<p class="team-hint err">Позначені рядки: потрібне ім'я і правильна пошта; одна адреса — лише в одному рядку.</p>` : ""}
     <div class="rc-settings">
       <label>Кому писати про доступ до документів<input id="rcAccess" value="${esc(rc.accessEmail)}" maxlength="200" inputmode="email" autocomplete="off"></label>
       <label>Ліміт питань на день від однієї людини<input id="rcLimit" type="number" min="1" max="100" value="${esc(rc.limit)}"></label>
-    </div>`;
+      <label>Хто переглядає базу: листи про позначки «застаріло» в базі, огляд раз на квартал, кнопка «Перевірено»<input id="rcReview" value="${esc(rc.reviewEmail)}" maxlength="500" inputmode="email" autocomplete="off" placeholder="пошта; кілька — через кому"></label>
+      <label>Куди надсилати щомісячне нагадування про портал (перший понеділок; порожньо — не надсилати)<input id="rcRemind" value="${esc(rc.remindEmail)}" maxlength="500" inputmode="email" autocomplete="off" placeholder="centre@pravo.org.ua"></label>
+    </div>
+    <p class="team-hint">${rc.reminders === true ? "Нагадування ввімкнено: щомісяця й щокварталу листи йдуть самі." : rc.reminders === false ? "Нагадування ще не ввімкнено: в Apps Script один раз запустіть ▶ setupReminders." : ""}</p>`;
 }
 
 function rcMark(text, err) { const s = $("rcStatus"); if (s) { s.textContent = text; s.className = "team-status" + (err ? " err" : ""); } }
@@ -1186,11 +1361,13 @@ async function saveRecipients() {
   if (rc.accessEmail && !EMAIL_RE.test(rc.accessEmail.trim().toLowerCase())) { renderRecipients({ text: "Перевірте пошту для запитів на доступ", err: true }); return; }
   const lim = parseInt(rc.limit, 10);
   if (!(lim >= 1 && lim <= 100)) { renderRecipients({ text: "Ліміт — число від 1 до 100", err: true }); return; }
+  if (badList(rc.reviewEmail).length) { renderRecipients({ text: "Перевірте пошту в полі «Хто переглядає базу»", err: true }); return; }
+  if (badList(rc.remindEmail).length) { renderRecipients({ text: "Перевірте пошту для щомісячного нагадування", err: true }); return; }
   rcMark("Зберігаю…"); const b = $("rcSave"); if (b) b.disabled = true;
   let r;
-  try { r = await api("saveRecipients", { rows: rc.rows, accessEmail: rc.accessEmail.trim(), limit: lim }); } catch (e) { r = null; }
+  try { r = await api("saveRecipients", { rows: rc.rows, accessEmail: rc.accessEmail.trim(), limit: lim, reviewEmail: rc.reviewEmail.trim(), remindEmail: rc.remindEmail.trim() }); } catch (e) { r = null; }
   if (r && r.ok) {
-    S.rc = { rows: arr(r.rows).map(x => ({ name: x.name, email: x.email, def: !!x.def })), accessEmail: r.accessEmail || "", limit: r.limit, faqUrl: r.faqUrl || "", dirty: false, status: null };
+    S.rc = rcState(r);
     renderRecipients({ text: "Збережено ✓" });
     S.ask.to = null; loadFaq();
   } else if (r && r.error === "AUTH_REQUIRED") {
@@ -1213,18 +1390,18 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("faqReset").addEventListener("click", () => { S.fq = { q: "", topic: "" }; $("fq").value = ""; renderFaqTopics(); renderFaqList(); });
   let simTimer = null;
-  $("askText").addEventListener("input", () => { askLenUpdate(); askStatus(""); clearTimeout(simTimer); simTimer = setTimeout(askSimilar, 250); });
+  $("askText").addEventListener("input", () => { askLenUpdate(); askStatus(""); clearTimeout(simTimer); simTimer = setTimeout(() => { askSimilar(); askSuggest(); }, 250); });
   $("askText").addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendQuestion(); } });
   $("ask").addEventListener("change", e => {
     const c = e.target.closest("[data-rc]"); if (!c) return;
     c.checked ? S.ask.to.add(c.dataset.rc) : S.ask.to.delete(c.dataset.rc); askStatus("");
-    // позначені в «Запитати когось іще» з'являються нагорі; той самий колега в обох списках — одна галочка
+    // позначені в «Можливо, знають» і «Запитати когось іще» з'являються нагорі; той самий колега в кількох списках — одна галочка
     const sel = 'input[data-rc="' + CSS.escape(c.dataset.rc) + '"]';
-    if (c.closest("#askMoreList")) {
-      const top = $("askTo").querySelector(sel);
-      if (top) top.checked = c.checked;
-      else if (c.checked) { const r = arr(S.faq && S.faq.recipients).find(x => x.id === c.dataset.rc); if (r) $("askTo").insertAdjacentHTML("beforeend", rcLabel(r)); }
-    } else document.querySelectorAll("#askMoreList " + sel).forEach(x => x.checked = c.checked);
+    $("ask").querySelectorAll(sel).forEach(x => { if (x !== c) x.checked = c.checked; });
+    if (c.checked && !$("askTo").querySelector(sel)) {
+      const r = arr(S.faq && S.faq.recipients).find(x => x.id === c.dataset.rc);
+      if (r) { if (!$("askTo").querySelector(".rc-hint.mine")) $("askTo").insertAdjacentHTML("beforeend", `<span class="rc-hint mine">Ви позначили:</span>`); $("askTo").insertAdjacentHTML("beforeend", rcLabel(r)); }
+    }
     const n = S.ask.to.size; askStatus(n > 20 ? "Забагато адресатів: до 20." : "", n > 20);
   });
   $("askFind").addEventListener("input", e => {
@@ -1246,6 +1423,12 @@ document.addEventListener("DOMContentLoaded", () => {
     if ((v = g("ansdelyes")) !== null) { saveAnswer(v, true); return; }
     if ((v = g("ansdel")) !== null) { S.ans.del = v; rerenderFaq(); return; }
     if (g("ansdelno") !== null) { S.ans.del = ""; rerenderFaq(); return; }
+    // «Це вже не так» (1.5)
+    if ((v = g("fixopen")) !== null) { S.fix.open = v; S.ans.open = ""; S.ans.edit = ""; delete S.fix.status[v]; rerenderFaq(); const ta = document.getElementById("fixText-" + v); if (ta) ta.focus(); return; }
+    if (g("fixcancel") !== null) { const k = S.fix.open; S.fix.open = ""; if (k) { delete S.fix.draft[k]; delete S.fix.note[k]; delete S.fix.status[k]; } rerenderFaq(); return; }
+    if ((v = g("fixsave")) !== null) { sendFix(v, "fix"); return; }
+    if ((v = g("fixflag")) !== null) { sendFix(v, "flag"); return; }
+    if ((v = g("fixok")) !== null) { sendFix(v, "ok"); return; }
   });
   faqTab.addEventListener("input", e => {
     const el = e.target;
@@ -1255,7 +1438,9 @@ document.addEventListener("DOMContentLoaded", () => {
       if (S.ans.status[sk] && S.ans.status[sk].err) { delete S.ans.status[sk]; const st = el.closest(".ans-form, li.ans.editing").querySelector(".ask-status"); if (st) { st.textContent = ""; st.className = "ask-status"; } }
       return;
     }
-    if (el.dataset.topicnew !== undefined) { S.ans.topic[el.dataset.topicnew] = el.value; }
+    if (el.dataset.topicnew !== undefined) { S.ans.topic[el.dataset.topicnew] = el.value; return; }
+    if (el.dataset.fixdraft !== undefined) { S.fix.draft[el.dataset.fixdraft] = el.value; return; }
+    if (el.dataset.fixnote !== undefined) { S.fix.note[el.dataset.fixnote] = el.value; return; }
   });
   faqTab.addEventListener("change", e => {
     const el = e.target; if (el.dataset.topicsel === undefined) return;
@@ -1275,7 +1460,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }, true);
   document.addEventListener("click", e => {
     if (e.target.closest("[data-goask]")) { $("ask").scrollIntoView({ behavior: "smooth", block: "start" }); $("askText").focus({ preventScroll: true }); return; }
-    if (e.target.closest("[data-askprefill]")) { $("askText").value = S.fq.q; askLenUpdate(); askSimilar(); $("ask").scrollIntoView({ behavior: "smooth", block: "start" }); $("askText").focus({ preventScroll: true }); return; }
+    if (e.target.closest("[data-askprefill]")) { $("askText").value = S.fq.q; askLenUpdate(); askSimilar(); askSuggest(); $("ask").scrollIntoView({ behavior: "smooth", block: "start" }); $("askText").focus({ preventScroll: true }); return; }
     const f = e.target.closest("[data-faq]"); if (f) { openFaq(f.dataset.faq); return; }
     if (e.target.closest("#askAgain")) { $("askDone").hidden = true; $("askForm").hidden = false; $("askText").focus(); }
   });
@@ -1288,6 +1473,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const el = e.target;
     if (el.id === "rcAccess") { S.rc.accessEmail = el.value; rcDirty(); return; }
     if (el.id === "rcLimit") { S.rc.limit = el.value; rcDirty(); return; }
+    if (el.id === "rcReview") { S.rc.reviewEmail = el.value; rcDirty(); return; }
+    if (el.id === "rcRemind") { S.rc.remindEmail = el.value; rcDirty(); return; }
     const i = el.dataset.ri, f = el.dataset.rf;
     if (i === undefined || !f || !S.rc.rows[i]) return;
     S.rc.rows[i][f] = f === "def" ? el.checked : el.value; rcDirty();
@@ -1300,7 +1487,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("rcptBody").addEventListener("click", e => {
     if (e.target.closest("#rcSave")) { saveRecipients(); return; }
     if (e.target.closest("#rcAdd")) {
-      S.rc.rows.push({ name: "", email: "", def: true }); S.rc.dirty = true; renderRecipients();
+      S.rc.rows.push({ name: "", email: "", def: false }); S.rc.dirty = true; renderRecipients();
       const ins = document.querySelectorAll('#rcptBody input[data-rf="name"]'); if (ins.length) ins[ins.length - 1].focus();
       return;
     }
