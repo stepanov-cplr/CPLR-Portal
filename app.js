@@ -1,4 +1,4 @@
-/* Портал ЦППР: «Запитай у Миколи», документи, карта експертиз. Версія 1.5.
+/* Портал ЦППР: «Запитай у Миколи», звіти донорам, документи, карта експертиз. Версія 1.6.
    Жодних даних у цьому файлі немає: усе приходить із сервера після входу. */
 "use strict";
 
@@ -86,8 +86,9 @@ function forget(msg, isErr) {
   S.faq = null; S.faqErr = false; S.ask = { to: null, sending: false, find: "" }; S.docs = null; S.docsQ = ""; S.rc = null;
   S.ans = { open: "", edit: "", del: "", draft: {}, topic: {}, busy: false, status: {} }; S.openQ = new Set(); S.faqItems = []; S.faqOpenQ = [];
   S.fix = { open: "", draft: {}, note: {}, status: {}, busy: false };
-  S.fq = { q: "", topic: "" }; S.tab = "faq"; // S.pendingQ лишаємо: після повторного входу відкриємо питання з листа
-  ["faqList", "faqTopics", "askTo", "askIntro", "askSimilar", "askSuggest", "askDone", "docsBody", "rcptBody", "openQ", "faqMine", "faqFlags", "askMoreList"].forEach(id => $(id).innerHTML = "");
+  S.fq = { q: "", topic: "" }; S.tab = "faq"; // S.pendingQ і S.pendingR лишаємо: після повторного входу відкриємо питання чи рядок із листа
+  S.rep = null; S.repErr = false; S.repLoading = false; S.repF = { project: "", all: false }; S.repUi = { open: "", note: {}, busy: "", status: {}, missing: false }; S.repSet = null;
+  ["faqList", "faqTopics", "askTo", "askIntro", "askSimilar", "askSuggest", "askDone", "docsBody", "rcptBody", "openQ", "faqMine", "faqFlags", "askMoreList", "repBody", "repSetBody"].forEach(id => $(id).innerHTML = "");
   $("fq").value = ""; $("askText").value = ""; $("askFind").value = ""; $("askForm").hidden = false; $("askDone").hidden = true; $("ask").hidden = true; $("openQ").hidden = true; $("faqMine").hidden = true; $("faqFlags").hidden = true; $("askSuggest").hidden = true;
   clearLocal();
   try { gisReady && google.accounts.id.disableAutoSelect(); } catch (e) {}
@@ -115,7 +116,7 @@ async function loadMap() {
   const inside = !!S.data;
   if (inside) {
     $("loading").hidden = false; $("error").hidden = true;
-    ["faq", "docs", "people", "sec", "team"].forEach(t => $("tab-" + t).hidden = true);
+    ["faq", "docs", "reports", "people", "sec", "team"].forEach(t => $("tab-" + t).hidden = true);
   } else showChecking();
   // База питань вантажиться паралельно з картою; показуємо її лише після того, як сервер пустив
   const faqP = api("getFaq").catch(() => null);
@@ -128,9 +129,11 @@ async function loadMap() {
   }
   if (r && r.ok) {
     $("gate").hidden = true; $("gbtn").hidden = false; $("app").hidden = false; $("loading").hidden = true; $("error").hidden = true;
+    if (S.pendingR) S.tab = "reports"; // прийшли з листа про звіт — одразу на вкладку «Звіти»
     S.me = r.me; S.data = r.map; prepare(); renderAll();
     loadFaq(faqP);
     if (S.tab === "docs" || S.docs) loadDocs();
+    if (S.tab === "reports" || S.rep || S.pendingR) loadReports();
     return;
   }
   if (r && r.error === "AUTH_REQUIRED") {
@@ -626,7 +629,7 @@ function renderAll(keepTeam) {
     `Допишіть адреси в розділі <button type="button" class="linkbtn" data-tab="team">«Команда»</button>.` : "";
   document.querySelectorAll("[data-adminonly]").forEach(b => b.hidden = !S.me.isAdmin);
   if (!S.me.isAdmin && S.tab === "team") S.tab = "people";
-  if (!keepTeam) { S.teamRows = null; S.teamDirty = false; }
+  if (!keepTeam) { S.teamRows = null; S.teamDirty = false; S.repSet = null; }
   renderFilters(); renderPeople(); renderFaqAll(); switchTab(S.tab);
 }
 
@@ -634,15 +637,17 @@ function switchTab(t) {
   if (t === "team" && !(S.me && S.me.isAdmin)) t = "faq";
   S.tab = t;
   document.querySelectorAll("nav.tabs [role=tab]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === t)));
-  const own = ["faq", "docs", "people", "team"];
+  const own = ["faq", "docs", "reports", "people", "team"];
   const isSec = !own.includes(t);
   own.forEach(x => $("tab-" + x).hidden = t !== x);
   $("tab-sec").hidden = !isSec;
   if (isSec) renderSection(t);
   if (t === "docs") { if (S.docs) renderDocs(); else loadDocs(); }
+  if (t === "reports") { if (S.rep) renderReports(); else loadReports(); }
   if (t === "team") {
     if (S.teamRows) renderTeam(); else loadTeam();
     if (S.rc) renderRecipients(); else loadRecipients();
+    if (S.repSet) renderRepSettings(); else loadRepSettings();
   }
 }
 
@@ -1101,8 +1106,13 @@ function openFaq(id, opts) {
 
 // Посилання з листа: …/CPLR-Portal/#q=<id>
 function readHash() {
-  const m = String(location.hash || "").match(/^#q=([A-Za-z0-9]+)$/);
-  if (m && QID_RE.test(m[1])) S.pendingQ = m[1];
+  const h = String(location.hash || "");
+  let m = h.match(/^#q=([A-Za-z0-9]+)$/);
+  if (m && QID_RE.test(m[1])) { S.pendingQ = m[1]; return; }
+  // 1.6: рядок календаря звітів (#r=<id>) або просто вкладка «Звіти» (#zvity)
+  m = h.match(/^#r=([A-Za-z0-9]+)$/);
+  if (m && RID_RE.test(m[1])) { S.pendingR = m[1]; return; }
+  if (h === "#zvity") S.pendingR = "tab";
 }
 function clearHash() { try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {} }
 function openPendingQ() {
@@ -1221,6 +1231,237 @@ async function loadFaq(promise) {
   else if (!S.faq) S.faqErr = true;
   renderFaqAll();
   openPendingQ();
+}
+
+// ══ ЗВІТИ ДОНОРАМ (1.6) ═════════════════════════════════
+// Календар дедлайнів з аркуша «Календар звітів». Сум тут немає: лише дати, події, відповідальні.
+// Права («Подано», «Зняти позначку») перевіряє сервер; сторінка лише показує кнопки тим, кому сервер дозволив.
+S.rep = null; S.repErr = false; S.repLoading = false;
+S.repF = { project: "", all: false };
+S.repUi = { open: "", note: {}, busy: "", status: {}, missing: false };
+S.pendingR = ""; // рядок із листа: …/CPLR-Portal/#r=<id>; "tab" — просто відкрити вкладку (#zvity)
+S.repSet = null;
+const RID_RE = /^r[A-Za-z0-9]{6,20}$/;
+const WD_SHORT = ["нд", "пн", "вт", "ср", "чт", "пт", "сб"];
+const MONTHS = ["Січень", "Лютий", "Березень", "Квітень", "Травень", "Червень", "Липень", "Серпень", "Вересень", "Жовтень", "Листопад", "Грудень"];
+function plural(n, one, few, many) {
+  n = Math.abs(n) % 100; const n1 = n % 10;
+  if (n > 10 && n < 20) return many;
+  if (n1 > 1 && n1 < 5) return few;
+  return n1 === 1 ? one : many;
+}
+function repParts(ymd) { const m = String(ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})$/); return m ? { y: +m[1], m: +m[2], d: +m[3] } : null; }
+function repDateTxt(ymd) { const p = repParts(ymd); return p ? `${String(p.d).padStart(2, "0")}.${String(p.m).padStart(2, "0")}.${p.y}` : String(ymd || ""); }
+function repWeekday(ymd) { const p = repParts(ymd); return p ? WD_SHORT[new Date(Date.UTC(p.y, p.m - 1, p.d)).getUTCDay()] : ""; }
+function repWhen(d) {
+  d = +d || 0;
+  if (d === 0) return "сьогодні";
+  if (d === 1) return "завтра";
+  if (d === -1) return "учора";
+  const w = `${Math.abs(d)} ${plural(d, "день", "дні", "днів")}`;
+  return d > 0 ? "через " + w : w + " тому";
+}
+// done — подано (зелений); closed — закрито автоматично (сірий); late — прострочено без позначки (червоний);
+// soon — до дедлайну 14 днів і менше (помаранчевий); past — подія без позначки минула; plan — ще не скоро
+function repState(r) {
+  if (r.status === "done") return "done";
+  if (r.status === "closed") return "closed";
+  if (r.days < 0) return r.info ? "past" : "late";
+  return r.days <= ((S.rep && S.rep.soonDays) || 14) ? "soon" : "plan";
+}
+// За умовчанням: найближчі 90 днів, усе прострочене без позначки і щойно подане (дедлайн не давніше 14 днів)
+function repVisible(r) {
+  if (S.repF.all) return true;
+  const st = repState(r);
+  if (st === "late") return true;
+  if (r.days >= 0) return r.days <= ((S.rep && S.rep.windowDays) || 90);
+  return st === "done" && r.days >= -((S.rep && S.rep.fadeDays) || 14);
+}
+
+async function loadReports() {
+  if (S.repLoading) return;
+  S.repLoading = true;
+  if (!S.rep) $("repBody").innerHTML = `<div class="loading">Завантажую календар звітів…</div>`;
+  let r;
+  try { r = await api("getReports"); } catch (e) { r = null; }
+  S.repLoading = false;
+  if (!S.data) return; // поки чекали — вийшли
+  if (r && r.error === "AUTH_REQUIRED") { forget(r.denied ? "Цієї адреси немає в списку доступу." : "Сесія завершилася. Увійдіть ще раз.", !!r.denied); return; }
+  if (r && r.ok) { S.rep = r; S.repErr = false; } else S.repErr = true;
+  renderReports();
+  openPendingR();
+}
+
+function repStatusHtml(r, st) {
+  const by = `${r.by ? esc(r.by) : ""}${r.at ? (r.by ? ", " : "") + esc(fmtDate(r.at)) : ""}`;
+  if (st === "done") return `<span class="rep-badge ok">✓ ${esc(r.label || "Подано")}</span>${by ? `<span class="rep-by">${by}</span>` : ""}`;
+  if (st === "closed") return `<span class="rep-badge off">Не позначено</span><span class="rep-by">закрито автоматично${r.at ? " " + esc(fmtDate(r.at)) : ""}</span>`;
+  if (st === "late") return `<span class="rep-badge late">без позначки</span>`;
+  if (st === "past") return `<span class="rep-badge off">минуло</span>`;
+  return "";
+}
+function repRowHtml(r) {
+  const st = repState(r), k = esc(r.id), ui = S.repUi, msg = ui.status[r.id];
+  const label = r.doneLabel || "Подано";
+  const when = st === "done" || st === "closed" ? "" : repWhen(r.days);
+  const who = arr(r.who).map(nameLink).join(", ");
+  const meta = [esc(r.type || "Звіт")];
+  if (r.period) meta.push("період: " + esc(r.period));
+  if (who) meta.push((arr(r.who).length > 1 ? "відповідальні: " : "відповідальний: ") + who);
+  let act = "";
+  if (r.canMark && ui.open !== r.id) {
+    if (st === "done") act = `<button type="button" class="linkbtn small" data-repunmark="${k}"${ui.busy ? " disabled" : ""}>Зняти позначку</button>`;
+    else act = `<button type="button" class="btn${st === "late" || st === "soon" ? " primary" : ""}" data-repopen="${k}"${ui.busy ? " disabled" : ""}>${esc(label)}</button>`;
+  }
+  const form = ui.open === r.id ? `<div class="rep-form">
+      <label class="fix-l" for="repNote-${k}">Коментар <small>(необов'язково)</small></label>
+      <input id="repNote-${k}" type="text" data-repnote="${k}" maxlength="${(S.rep && S.rep.maxNote) || 500}" placeholder="Наприклад: надіслано донору 14.12, чекаємо підтвердження" value="${esc(ui.note[r.id] || "")}">
+      <div class="ask-actions"><button type="button" class="btn primary" data-repsave="${k}"${ui.busy ? " disabled" : ""}>Так, ${esc(label.toLowerCase())}</button>
+        <button type="button" class="btn" data-repcancel>Скасувати</button>
+        <span class="ask-status${msg && msg.err ? " err" : ""}" role="status">${esc(msg ? msg.text : "")}</span></div>
+      <p class="ans-note">Позначку з вашим іменем побачить уся команда; вона запишеться в журнал. Нагадування про цей рядок припиняться.</p></div>` : "";
+  return `<article class="rep s-${st}${r.mine ? " mine" : ""}" id="rep-${k}">
+    <div class="rep-date"><b>${esc(repDateTxt(r.date))}</b><span>${esc(repWeekday(r.date))}${when ? " · " + esc(when) : ""}</span></div>
+    <div class="rep-main"><div class="rep-ev"><span class="tag dir">${esc(r.project)}</span> ${esc(r.event)}${r.mine ? ` <span class="badge">ваш</span>` : ""}</div>
+      <div class="rep-meta">${meta.join(" · ")}</div>
+      ${r.note ? `<div class="rep-note">«${esc(r.note)}»</div>` : ""}
+      ${r.noMail ? `<div class="rep-note warn">Бачать лише адміни: пошти відповідального немає в «Команді» — нагадування нікому не надійдуть.</div>` : ""}${form}</div>
+    <div class="rep-st">${repStatusHtml(r, st)}${act}${msg && ui.open !== r.id ? `<span class="ask-status${msg.err ? " err" : ""}" role="status">${esc(msg.text)}</span>` : ""}</div></article>`;
+}
+
+function renderReports() {
+  const box = $("repBody");
+  const lead = `<p class="lead">Дедлайни звітів донорам за всіма проєктами: лише дати й події, без сум. Відповідальний отримує лист за 14 днів, за 3 дні й наступного дня після дедлайну.
+    Подали — натисніть «Подано»: це можуть керівник проєкту, члени Правління, виконавчий директор і адміни. Якщо позначки немає, через 14 днів після дедлайну рядок закривається як «Не позначено».</p>`;
+  if (!S.rep) {
+    box.innerHTML = lead + (S.repErr ? `<div class="banner">Не вдалося завантажити календар звітів. Натисніть «Оновити» вгорі.</div>` : `<div class="loading">Завантажую календар звітів…</div>`);
+    return;
+  }
+  const all = arr(S.rep.reports);
+  if (S.rep.notReady || !all.length) {
+    box.innerHTML = lead + `<div class="empty">Календар звітів ще порожній.${S.me && S.me.isAdmin ? " Адмінам: рядки додаються в аркуш «Календар звітів» таблиці «Запитай у Миколи»." : ""}</div>`;
+    return;
+  }
+  const projects = [...new Set(all.map(r => r.project))].sort((a, b) => a.localeCompare(b, "uk"));
+  if (S.repF.project && !projects.includes(S.repF.project)) S.repF.project = "";
+  const list = all.filter(r => (!S.repF.project || r.project === S.repF.project) && repVisible(r));
+  const mineLate = all.filter(r => r.mine && repState(r) === "late");
+  const late = all.filter(r => repState(r) === "late").length;
+  let html = "", month = "";
+  list.forEach(r => {
+    const p = repParts(r.date), key = p ? `${MONTHS[p.m - 1]} ${p.y}` : "";
+    if (key !== month) { month = key; html += `<h2 class="rep-month">${esc(key)}</h2>`; }
+    html += repRowHtml(r);
+  });
+  const sheet = S.me && S.me.isAdmin ? safeUrl(S.rep.sheetUrl) : "";
+  box.innerHTML = lead +
+    (S.repUi.missing ? `<div class="mine-banner"><b>Цього рядка в календарі немає:</b> можливо, його приховали або видалили.</div>` : "") +
+    (mineLate.length ? `<div class="mine-banner"><b>Ваші рядки без позначки: ${mineLate.length}.</b> Якщо вже подано — натисніть «Подано», і нагадування припиняться.</div>` : "") +
+    (S.me && S.me.isAdmin && S.rep.bad ? `<div class="adminnote"><b>Бачать лише адміни.</b> Рядків без дати, проєкту чи події: ${esc(S.rep.bad)} — портал їх не показує. Виправте в таблиці.</div>` : "") +
+    `<div class="rep-tools">
+      <label class="sr" for="repProject">Проєкт</label>
+      <select id="repProject"><option value="">Усі проєкти</option>${projects.map(p => `<option value="${esc(p)}"${p === S.repF.project ? " selected" : ""}>${esc(p)}</option>`).join("")}</select>
+      <button type="button" class="chip toggle" id="repAll" aria-pressed="${S.repF.all}">Показати всі</button>
+      <span class="rep-count">${S.repF.all ? `Усі рядки: ${list.length}` : `Найближчі ${(S.rep.windowDays || 90)} днів і без позначки: ${list.length} з ${all.length}`}${late ? ` · без позначки: ${late}` : ""}</span>
+      ${sheet ? `<a class="rep-sheet" href="${esc(sheet)}" target="_blank" rel="noopener noreferrer">Таблиця календаря</a>` : ""}
+    </div>
+    <div class="rep-legend"><span><i class="lg soon"></i>до 14 днів</span><span><i class="lg late"></i>прострочено без позначки</span><span><i class="lg done"></i>подано</span><span><i class="lg closed"></i>закрито автоматично</span></div>
+    <div id="repList">${html || `<div class="empty">${S.repF.project ? "У цього проєкту в найближчі місяці нічого немає." : "У найближчі місяці нічого немає."} <button type="button" class="linkbtn" data-repall>Показати всі</button></div>`}</div>`;
+}
+
+function putReport(rep) { if (S.rep) S.rep.reports = arr(S.rep.reports).map(r => r.id === rep.id ? rep : r); }
+async function sendRepMark(id, unmark) {
+  const ui = S.repUi;
+  if (ui.busy || !S.rep) return;
+  const note = unmark ? "" : String(ui.note[id] || "").trim();
+  ui.busy = id; ui.status[id] = { text: unmark ? "Знімаю позначку…" : "Записую…" };
+  const y = window.scrollY; renderReports(); window.scrollTo(0, y);
+  let r;
+  try { r = await api(unmark ? "unmarkReport" : "markReport", note ? { id, note } : { id }); } catch (e) { r = null; }
+  ui.busy = "";
+  if (r && r.ok && r.report) {
+    putReport(r.report);
+    ui.open = ""; delete ui.note[id];
+    ui.status[id] = { text: unmark ? "Позначку знято. Записано в журнал." : "Записано ✓" };
+  } else {
+    ui.status[id] = { err: true, text: r && r.error === "AUTH_REQUIRED" ? "Сесія завершилася — нічого не записано. Натисніть «Оновити» вгорі й спробуйте ще раз."
+      : (r && r.message) || "Не вдалося записати. Спробуйте ще раз за хвилину." };
+  }
+  const y2 = window.scrollY; renderReports(); window.scrollTo(0, y2);
+  if (r && r.ok) { const el = document.getElementById("rep-" + id); if (el) { el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1600); } }
+}
+
+// Посилання з листа: …/CPLR-Portal/#r=<id> — відкрити вкладку «Звіти» на цьому рядку
+function openPendingR() {
+  if (!S.pendingR || !S.rep) return;
+  const id = S.pendingR; S.pendingR = ""; clearHash();
+  S.repUi.missing = false;
+  if (id !== "tab") {
+    const r = arr(S.rep.reports).find(x => x.id === id);
+    if (!r) S.repUi.missing = true;
+    else { S.repF.project = ""; if (!repVisible(r)) S.repF.all = true; }
+  }
+  if (S.tab !== "reports") switchTab("reports"); else renderReports();
+  const el = id !== "tab" && document.getElementById("rep-" + id);
+  if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1600); }
+}
+
+// ── Налаштування календаря звітів (лише адміни; у вкладці «Команда») ──
+function rsState(r) {
+  return { digest: r.digest || "", markers: r.markers || "", auto: !!r.auto, leads: arr(r.leads), total: r.total || 0, rows: r.rows || 0, bad: r.bad || 0,
+    daily: r.daily, sheetUrl: r.sheetUrl || "", dirty: false, status: null };
+}
+async function loadRepSettings() {
+  $("repSetBody").innerHTML = `<div class="loading">Завантажую налаштування календаря звітів…</div>`;
+  let r;
+  try { r = await api("getReportSettings"); } catch (e) { r = null; }
+  if (!r || !r.ok) { $("repSetBody").innerHTML = `<div class="banner">Не вдалося завантажити налаштування календаря звітів${r && r.error === "FORBIDDEN" ? ": немає прав адміністратора" : ""}.</div>`; return; }
+  S.repSet = rsState(r);
+  renderRepSettings();
+}
+function renderRepSettings(status) {
+  const rs = S.repSet; if (!rs) return;
+  if (status) rs.status = status;
+  const st = rs.status, sheet = safeUrl(rs.sheetUrl);
+  const leads = rs.leads.length ? rs.leads.map(l => `${esc(l.name)}${l.mail ? "" : ` <b class="rs-warn" title="Пошти немає в «Команді»: допишіть людину в «Команду» або пошту в стовпець «Відповідальний (пошта)»">⚠ без пошти</b>`}`).join(", ") : "нікого";
+  $("repSetBody").innerHTML = `
+    <h2 class="sec-h">Календар звітів: зведення і права</h2>
+    <p class="lead">Вкладку «Звіти» бачить уся команда. Рядки ведуться в аркуші «Календар звітів»${sheet ? ` <a href="${esc(sheet)}" target="_blank" rel="noopener noreferrer">таблиці «Запитай у Миколи»</a>` : " таблиці «Запитай у Миколи»"}: зараз їх ${esc(rs.rows)}.
+      Адреси з цих списків бачать лише адміни.</p>
+    <div class="team-tools">
+      <button type="button" class="btn primary" id="rsSave"${rs.dirty ? "" : " disabled"}>Зберегти</button>
+      <span class="team-status${st && st.err ? " err" : ""}" id="rsStatus">${esc(st ? st.text : (rs.dirty ? "Є незбережені зміни" : `Зведення зараз отримають: ${rs.total} ${plural(rs.total, "адреса", "адреси", "адрес")}`))}</span>
+    </div>
+    <div class="rs-grid">
+      <label>Кому надсилати щотижневе зведення про звіти (щопонеділка)
+        <textarea id="rsDigest" rows="4" maxlength="5000" autocomplete="off" spellcheck="false" placeholder="адреси через кому або з нового рядка">${esc(rs.digest)}</textarea></label>
+      <label>Хто може позначати звіти, крім керівника проєкту й адмінів (Правління, виконавчий директор)
+        <textarea id="rsMarkers" rows="4" maxlength="5000" autocomplete="off" spellcheck="false" placeholder="адреси через кому або з нового рядка">${esc(rs.markers)}</textarea></label>
+    </div>
+    <label class="rs-check"><input type="checkbox" id="rsAuto"${rs.auto ? " checked" : ""}> Додавати до зведення керівників проєктів із календаря автоматично</label>
+    <p class="team-hint">Відповідальні в календарі зараз: ${leads}. Новий керівник проєкту отримуватиме зведення без ручного додавання.</p>
+    <p class="team-hint${rs.daily === false ? " err" : ""}">${rs.daily === true ? "Нагадування ввімкнено: листи відповідальним ідуть щодня зранку, зведення — щопонеділка." : rs.daily === false ? "Нагадування про звіти ще не ввімкнено: в Apps Script один раз запустіть ▶ setupReminders." : ""}
+      ${rs.bad ? ` Рядків без дати, проєкту чи події: ${esc(rs.bad)} — портал їх не показує.` : ""}</p>`;
+}
+function rsMark(text, err) { const s = $("rsStatus"); if (s) { s.textContent = text; s.className = "team-status" + (err ? " err" : ""); } }
+function rsDirty() { const rs = S.repSet; rs.status = null; if (!rs.dirty) { rs.dirty = true; const b = $("rsSave"); if (b) b.disabled = false; } rsMark("Є незбережені зміни"); }
+async function saveRepSettings() {
+  const rs = S.repSet;
+  if (badList(rs.digest).length) { renderRepSettings({ text: "Перевірте адреси в полі «Кому надсилати зведення»: " + badList(rs.digest).slice(0, 3).join(", "), err: true }); return; }
+  if (badList(rs.markers).length) { renderRepSettings({ text: "Перевірте адреси в полі «Хто може позначати»: " + badList(rs.markers).slice(0, 3).join(", "), err: true }); return; }
+  rsMark("Зберігаю…"); const b = $("rsSave"); if (b) b.disabled = true;
+  let r;
+  try { r = await api("saveReportSettings", { digest: rs.digest.trim(), markers: rs.markers.trim(), auto: rs.auto }); } catch (e) { r = null; }
+  if (r && r.ok) {
+    S.repSet = rsState(r);
+    renderRepSettings({ text: "Збережено ✓" });
+    if (S.rep) loadReports(); // права на «Подано» могли змінитися
+  } else if (r && r.error === "AUTH_REQUIRED") {
+    forget("Сесія завершилася. Увійдіть ще раз — незбережені налаштування втрачено.");
+  } else {
+    renderRepSettings({ text: (r && r.message) || "Не вдалося зберегти. Спробуйте ще раз.", err: true });
+    const b2 = $("rsSave"); if (b2) b2.disabled = false;
+  }
 }
 
 // ══ ДОКУМЕНТИ ═══════════════════════════════════════════
@@ -1464,6 +1705,32 @@ document.addEventListener("DOMContentLoaded", () => {
     const f = e.target.closest("[data-faq]"); if (f) { openFaq(f.dataset.faq); return; }
     if (e.target.closest("#askAgain")) { $("askDone").hidden = true; $("askForm").hidden = false; $("askText").focus(); }
   });
+  // звіти донорам (1.6)
+  $("repBody").addEventListener("click", e => {
+    const g = k => { const b = e.target.closest("[data-" + k + "]"); return b ? b.getAttribute("data-" + k) : null; };
+    const keep = () => { const y = window.scrollY; renderReports(); window.scrollTo(0, y); };
+    let v;
+    if (e.target.closest("#repAll") || g("repall") !== null) { S.repF.all = !S.repF.all; S.repUi.missing = false; renderReports(); return; }
+    if ((v = g("repopen")) !== null) { S.repUi.open = v; delete S.repUi.status[v]; keep(); const i = document.getElementById("repNote-" + v); if (i) i.focus({ preventScroll: true }); return; }
+    if (g("repcancel") !== null) { const k = S.repUi.open; S.repUi.open = ""; if (k) { delete S.repUi.note[k]; delete S.repUi.status[k]; } keep(); return; }
+    if ((v = g("repsave")) !== null) { sendRepMark(v, false); return; }
+    if ((v = g("repunmark")) !== null) { sendRepMark(v, true); return; }
+  });
+  $("repBody").addEventListener("change", e => { if (e.target.id === "repProject") { S.repF.project = e.target.value; S.repUi.missing = false; renderReports(); } });
+  $("repBody").addEventListener("input", e => {
+    const el = e.target; if (!el.dataset || el.dataset.repnote === undefined) return;
+    const k = el.dataset.repnote; S.repUi.note[k] = el.value;
+    if (S.repUi.status[k] && S.repUi.status[k].err) { delete S.repUi.status[k]; const st = el.closest(".rep-form").querySelector(".ask-status"); if (st) { st.textContent = ""; st.className = "ask-status"; } }
+  });
+  $("repBody").addEventListener("keydown", e => { const el = e.target; if (e.key === "Enter" && el.dataset && el.dataset.repnote !== undefined) { e.preventDefault(); sendRepMark(el.dataset.repnote, false); } });
+  // налаштування календаря звітів (адміни)
+  $("repSetBody").addEventListener("input", e => {
+    const el = e.target; if (!S.repSet) return;
+    if (el.id === "rsDigest") { S.repSet.digest = el.value; rsDirty(); }
+    else if (el.id === "rsMarkers") { S.repSet.markers = el.value; rsDirty(); }
+  });
+  $("repSetBody").addEventListener("change", e => { if (e.target.id === "rsAuto" && S.repSet) { S.repSet.auto = e.target.checked; rsDirty(); } });
+  $("repSetBody").addEventListener("click", e => { if (e.target.closest("#rsSave")) saveRepSettings(); });
   // документи
   let dqTimer = null;
   $("docsBody").addEventListener("input", e => { if (e.target.id !== "dq") return; clearTimeout(dqTimer); dqTimer = setTimeout(() => { S.docsQ = e.target.value; renderDocsGroupsOnly(); }, 150); });
@@ -1558,8 +1825,12 @@ document.addEventListener("DOMContentLoaded", () => {
     if (t) { S.token = t; loadMap(); } else forget("Сесія завершилася. Увійдіть ще раз.");
   });
 
-  window.addEventListener("hashchange", () => { readHash(); if (S.pendingQ && S.faq) openPendingQ(); });
+  window.addEventListener("hashchange", () => {
+    readHash();
+    if (S.pendingQ && S.faq) openPendingQ();
+    if (S.pendingR && S.data) { if (S.rep) openPendingR(); else loadReports(); }
+  });
   readHash();
   const t = loadToken();
-  if (t) { S.token = t; loadMap(); } else showGate(S.pendingQ ? "Увійдіть, щоб побачити питання й відповісти на нього." : "");
+  if (t) { S.token = t; loadMap(); } else showGate(S.pendingQ ? "Увійдіть, щоб побачити питання й відповісти на нього." : S.pendingR ? "Увійдіть, щоб відкрити календар звітів." : "");
 });
