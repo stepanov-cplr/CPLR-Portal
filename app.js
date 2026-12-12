@@ -1,4 +1,4 @@
-/* Портал ЦППР: «Запитай у Миколи», звіти донорам, документи, карта експертиз. Версія 1.6.
+/* Портал ЦППР: «Запитай у Миколи», звіти донорам, документи, карта експертиз. Версія 1.6.1.
    Жодних даних у цьому файлі немає: усе приходить із сервера після входу. */
 "use strict";
 
@@ -1269,12 +1269,13 @@ function repState(r) {
   if (r.days < 0) return r.info ? "past" : "late";
   return r.days <= ((S.rep && S.rep.soonDays) || 14) ? "soon" : "plan";
 }
-// За умовчанням: найближчі 90 днів, усе прострочене без позначки і щойно подане (дедлайн не давніше 14 днів)
+// За умовчанням (1.6.1): усе, що попереду, — без обмеження в днях; усе прострочене без позначки і щойно подане (дедлайн не давніше 14 днів).
+// «Показати й минулі» додає історію: давно подане, закрите автоматично, події, що минули. windowDays із сервера більше не використовується.
 function repVisible(r) {
   if (S.repF.all) return true;
   const st = repState(r);
   if (st === "late") return true;
-  if (r.days >= 0) return r.days <= ((S.rep && S.rep.windowDays) || 90);
+  if (r.days >= 0) return true;
   return st === "done" && r.days >= -((S.rep && S.rep.fadeDays) || 14);
 }
 
@@ -1361,12 +1362,12 @@ function renderReports() {
     `<div class="rep-tools">
       <label class="sr" for="repProject">Проєкт</label>
       <select id="repProject"><option value="">Усі проєкти</option>${projects.map(p => `<option value="${esc(p)}"${p === S.repF.project ? " selected" : ""}>${esc(p)}</option>`).join("")}</select>
-      <button type="button" class="chip toggle" id="repAll" aria-pressed="${S.repF.all}">Показати всі</button>
-      <span class="rep-count">${S.repF.all ? `Усі рядки: ${list.length}` : `Найближчі ${(S.rep.windowDays || 90)} днів і без позначки: ${list.length} з ${all.length}`}${late ? ` · без позначки: ${late}` : ""}</span>
+      <button type="button" class="chip toggle" id="repAll" aria-pressed="${S.repF.all}">Показати й минулі</button>
+      <span class="rep-count">${S.repF.all ? `Усі рядки: ${list.length}` : `Попереду і без позначки: ${list.length} з ${all.length}`}${late ? ` · без позначки: ${late}` : ""}</span>
       ${sheet ? `<a class="rep-sheet" href="${esc(sheet)}" target="_blank" rel="noopener noreferrer">Таблиця календаря</a>` : ""}
     </div>
     <div class="rep-legend"><span><i class="lg soon"></i>до 14 днів</span><span><i class="lg late"></i>прострочено без позначки</span><span><i class="lg done"></i>подано</span><span><i class="lg closed"></i>закрито автоматично</span></div>
-    <div id="repList">${html || `<div class="empty">${S.repF.project ? "У цього проєкту в найближчі місяці нічого немає." : "У найближчі місяці нічого немає."} <button type="button" class="linkbtn" data-repall>Показати всі</button></div>`}</div>`;
+    <div id="repList">${html || `<div class="empty">${S.repF.project ? "У цього проєкту попереду нічого немає." : "Попереду нічого немає."} <button type="button" class="linkbtn" data-repall>Показати й минулі</button></div>`}</div>`;
 }
 
 function putReport(rep) { if (S.rep) S.rep.reports = arr(S.rep.reports).map(r => r.id === rep.id ? rep : r); }
