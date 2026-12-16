@@ -333,6 +333,29 @@ li.ans.editing{border-left-color:var(--blue)}
 .rep-by{font-size:12.5px;color:var(--muted)}
 .rep-form{display:flex;flex-direction:column;gap:6px;background:#F7FBF8;border:1px solid #CFE6D7;border-radius:10px;padding:10px 12px;margin-top:8px;max-width:640px}
 .rep-form input[type=text]{width:100%;padding:8px 12px;border:1px solid var(--line);border-radius:10px;font:inherit;font-size:14px;outline:none}
+.rep-form input[type=date]{padding:7px 10px;border:1px solid var(--line);border-radius:10px;font:inherit;font-size:14px;background:#fff;outline:none;color:var(--ink)}
+.rep-form-row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-end}
+.rep-form-row>div{display:flex;flex-direction:column;gap:4px}
+.rep-form-row .grow{flex:1 1 260px;min-width:0}
+.rep-form-h{font-size:13.5px;font-weight:700;color:var(--navy)}
+.rep-sub{font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.rep-sub.none{font-style:italic}
+.rep-late{color:#8A1C1C;font-weight:700}
+.rep-ontime{color:#174D33}
+.rep-acts{display:flex;flex-wrap:wrap;gap:4px 14px;justify-content:flex-end}
+.rep-badge.part{background:#FFF3DC;color:#7A4B00}
+.rep-parts{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:4px;max-width:760px}
+.rp{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline;font-size:13.5px;padding:5px 10px;border-radius:8px;background:#F4F5F8}
+.rp.done{background:#EEF7F1}
+.rp-n{font-weight:600;min-width:128px}
+.rp-s{color:var(--muted)}
+.rp.done .rp-s{color:#174D33}
+.rp .rep-sub{font-size:inherit;color:inherit}
+.rp-c{overflow-wrap:anywhere;min-width:0}
+.rp-by{font-size:12.5px;color:var(--muted)}
+.rp-act{margin-left:auto;display:flex;gap:12px;align-items:center}
+.rp-act .linkbtn.small{margin-left:0}
+.rp .btn{padding:2px 12px;font-size:13px}
 .rep-form input:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(28,117,188,.15)}
 #repSetBody{margin-top:30px}
 .rs-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px 18px;margin:4px 0 10px}
@@ -522,7 +545,7 @@ table.team input[type=checkbox]{width:18px;height:18px;accent-color:var(--navy)}
   </main>
 </div>
 
-<script src="app.js?v=1.6.1"></script>
+<script src="app.js?v=1.7"></script>
 <script src="https://accounts.google.com/gsi/client" async></script>
 </body>
 </html>

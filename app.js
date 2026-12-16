@@ -1,4 +1,4 @@
-/* Портал ЦППР: «Запитай у Миколи», звіти донорам, документи, карта експертиз. Версія 1.6.1.
+/* Портал ЦППР: «Запитай у Миколи», звіти донорам, документи, карта експертиз. Версія 1.7.
    Жодних даних у цьому файлі немає: усе приходить із сервера після входу. */
 "use strict";
 
@@ -87,7 +87,7 @@ function forget(msg, isErr) {
   S.ans = { open: "", edit: "", del: "", draft: {}, topic: {}, busy: false, status: {} }; S.openQ = new Set(); S.faqItems = []; S.faqOpenQ = [];
   S.fix = { open: "", draft: {}, note: {}, status: {}, busy: false };
   S.fq = { q: "", topic: "" }; S.tab = "faq"; // S.pendingQ і S.pendingR лишаємо: після повторного входу відкриємо питання чи рядок із листа
-  S.rep = null; S.repErr = false; S.repLoading = false; S.repF = { project: "", all: false }; S.repUi = { open: "", note: {}, busy: "", status: {}, missing: false }; S.repSet = null;
+  S.rep = null; S.repErr = false; S.repLoading = false; S.repF = { project: "", all: false }; S.repUi = { open: "", edit: false, note: {}, date: {}, busy: "", status: {}, missing: false }; S.repSet = null;
   ["faqList", "faqTopics", "askTo", "askIntro", "askSimilar", "askSuggest", "askDone", "docsBody", "rcptBody", "openQ", "faqMine", "faqFlags", "askMoreList", "repBody", "repSetBody"].forEach(id => $(id).innerHTML = "");
   $("fq").value = ""; $("askText").value = ""; $("askFind").value = ""; $("askForm").hidden = false; $("askDone").hidden = true; $("ask").hidden = true; $("openQ").hidden = true; $("faqMine").hidden = true; $("faqFlags").hidden = true; $("askSuggest").hidden = true;
   clearLocal();
@@ -1235,10 +1235,13 @@ async function loadFaq(promise) {
 
 // ══ ЗВІТИ ДОНОРАМ (1.6) ═════════════════════════════════
 // Календар дедлайнів з аркуша «Календар звітів». Сум тут немає: лише дати, події, відповідальні.
-// Права («Подано», «Зняти позначку») перевіряє сервер; сторінка лише показує кнопки тим, кому сервер дозволив.
+// Права («Подано», «Змінити», «Зняти позначку») перевіряє сервер; сторінка лише показує кнопки тим, кому сервер дозволив.
+// 1.7: у позначці є дата подання — портал показує «вчасно» або «із запізненням на N днів». Рядок може мати частини
+// (фінансовий звіт, змістовний звіт, запит на платіж): кожна позначається окремо, зі своєю датою й коментарем.
 S.rep = null; S.repErr = false; S.repLoading = false;
 S.repF = { project: "", all: false };
-S.repUi = { open: "", note: {}, busy: "", status: {}, missing: false };
+// open — яку форму відкрито: «<id рядка>» або «<id рядка>:<частина>»; edit — це «Змінити», а не нова позначка
+S.repUi = { open: "", edit: false, note: {}, date: {}, busy: "", status: {}, missing: false };
 S.pendingR = ""; // рядок із листа: …/CPLR-Portal/#r=<id>; "tab" — просто відкрити вкладку (#zvity)
 S.repSet = null;
 const RID_RE = /^r[A-Za-z0-9]{6,20}$/;
@@ -1253,6 +1256,17 @@ function plural(n, one, few, many) {
 function repParts(ymd) { const m = String(ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})$/); return m ? { y: +m[1], m: +m[2], d: +m[3] } : null; }
 function repDateTxt(ymd) { const p = repParts(ymd); return p ? `${String(p.d).padStart(2, "0")}.${String(p.m).padStart(2, "0")}.${p.y}` : String(ymd || ""); }
 function repWeekday(ymd) { const p = repParts(ymd); return p ? WD_SHORT[new Date(Date.UTC(p.y, p.m - 1, p.d)).getUTCDay()] : ""; }
+// «rAbc123:fin» → { id, part }; ключ частини — лише малі латинські літери
+function repKey(k) { k = String(k || ""); const i = k.indexOf(":"); return i < 0 ? { id: k, part: "" } : { id: k.slice(0, i), part: k.slice(i + 1) }; }
+function repPartsOf(r) { return arr(r && r.parts).filter(p => p && /^[a-z]{1,12}$/.test(String(p.key))); }
+function repToday() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
+function repLateTxt(late) { late = Math.max(0, Math.round(+late) || 0); return late > 0 ? `із запізненням на ${late} ${plural(late, "день", "дні", "днів")}` : "вчасно"; }
+// «15.12.2026 · із запізненням на 8 днів»; дати подання немає (позначили до 1.7) — так і кажемо
+function repSubHtml(date, late) {
+  if (!repParts(date)) return `<span class="rep-sub none">дату подання не вказано</span>`;
+  const n = Math.max(0, Math.round(+late) || 0);
+  return `<span class="rep-sub">${esc(repDateTxt(date))} · <span class="${n > 0 ? "rep-late" : "rep-ontime"}">${esc(repLateTxt(n))}</span></span>`;
+}
 function repWhen(d) {
   d = +d || 0;
   if (d === 0) return "сьогодні";
@@ -1295,11 +1309,54 @@ async function loadReports() {
 
 function repStatusHtml(r, st) {
   const by = `${r.by ? esc(r.by) : ""}${r.at ? (r.by ? ", " : "") + esc(fmtDate(r.at)) : ""}`;
-  if (st === "done") return `<span class="rep-badge ok">✓ ${esc(r.label || "Подано")}</span>${by ? `<span class="rep-by">${by}</span>` : ""}`;
-  if (st === "closed") return `<span class="rep-badge off">Не позначено</span><span class="rep-by">закрито автоматично${r.at ? " " + esc(fmtDate(r.at)) : ""}</span>`;
+  const parts = repPartsOf(r), nDone = parts.filter(p => p.done).length;
+  const some = nDone && nDone < parts.length ? `<span class="rep-badge part">подано ${nDone} з ${parts.length}</span>` : "";
+  if (st === "done") return `<span class="rep-badge ok">✓ ${esc(r.label || "Подано")}</span>${parts.length ? "" : repSubHtml(r.sub, r.late)}${by ? `<span class="rep-by">позначка: ${by}</span>` : ""}`;
+  if (st === "closed") return `<span class="rep-badge off">Не позначено</span>${some}<span class="rep-by">закрито автоматично${r.at ? " " + esc(fmtDate(r.at)) : ""}</span>`;
+  if (some) return some;
   if (st === "late") return `<span class="rep-badge late">без позначки</span>`;
   if (st === "past") return `<span class="rep-badge off">минуло</span>`;
   return "";
+}
+// Частини рядка: назва, чи подано й коли, коментар, хто позначив; кнопки — тим, кому сервер дозволив
+function repPartsHtml(r, parts, can) {
+  const k = esc(r.id), dis = S.repUi.busy ? " disabled" : "", label = r.doneLabel || "Подано";
+  return `<ul class="rep-parts">${parts.map(p => {
+    const pk = `${k}:${esc(p.key)}`;
+    const by = `${p.by ? esc(p.by) : ""}${p.at ? (p.by ? ", " : "") + esc(repDateTxt(p.at)) : ""}`;
+    const act = !can ? "" : p.done
+      ? `<button type="button" class="linkbtn small" data-repedit="${pk}"${dis}>Змінити</button><button type="button" class="linkbtn small" data-repunmark="${pk}"${dis}>Зняти</button>`
+      : `<button type="button" class="btn" data-repopen="${pk}"${dis}>${esc(label)}</button>`;
+    return `<li class="rp${p.done ? " done" : ""}"><span class="rp-n">${esc(p.name)}</span>
+      <span class="rp-s">${p.done ? "✓ " + repSubHtml(p.date, p.late) : "не подано"}</span>
+      ${p.done && p.note ? `<span class="rp-c">«${esc(p.note)}»</span>` : ""}${p.done && by ? `<span class="rp-by">позначка: ${by}</span>` : ""}
+      ${act ? `<span class="rp-act">${act}</span>` : ""}</li>`;
+  }).join("")}</ul>`;
+}
+// Форма позначки: дата подання (за умовчанням сьогодні) і необов'язковий коментар. Для «Змінити» — з тим, що вже записано.
+function repFormHtml(r, parts) {
+  const ui = S.repUi, key = ui.open, k = esc(key), part = repKey(key).part, msg = ui.status[r.id];
+  const p = part ? parts.find(x => x.key === part) : null;
+  const label = r.doneLabel || "Подано", today = repToday();
+  const rowNote = ui.edit && !p && parts.length > 0; // у рядку з частинами «Змінити» без частини — лише загальний коментар
+  const left = parts.filter(x => !x.done).map(x => String(x.name).toLowerCase());
+  const head = p ? p.name : rowNote ? "Загальний коментар до рядка" : parts.length ? "Усі частини, які ще не подано: " + left.join(", ") : "";
+  const date = ui.date[key] !== undefined ? ui.date[key] : today;
+  const hint = ui.edit ? "Зміну буде записано в журнал."
+    : "Позначку з вашим іменем побачить уся команда; вона запишеться в журнал. Якщо подано пізніше за дедлайн, портал покаже, на скільки днів. " +
+      (p && left.length > 1 ? "Нагадування припиняться, коли буде подано всі частини." : "Нагадування про цей рядок припиняться.");
+  return `<div class="rep-form">
+      ${head ? `<div class="rep-form-h">${esc(head)}</div>` : ""}
+      <div class="rep-form-row">
+        ${rowNote ? "" : `<div><label class="fix-l" for="repDate-${k}">${label === "Подано" ? "Дата подання" : "Дата"}</label>
+          <input id="repDate-${k}" type="date" data-repdate="${k}" max="${today}" value="${esc(date)}"></div>`}
+        <div class="grow"><label class="fix-l" for="repNote-${k}">Коментар <small>(необов'язково)</small></label>
+          <input id="repNote-${k}" type="text" data-repnote="${k}" maxlength="${(S.rep && S.rep.maxNote) || 500}" placeholder="Наприклад: надіслано донору, чекаємо підтвердження" value="${esc(ui.note[key] || "")}"></div>
+      </div>
+      <div class="ask-actions"><button type="button" class="btn primary" data-repsave="${k}"${ui.busy ? " disabled" : ""}>${ui.edit ? "Зберегти" : "Так, " + esc(label.toLowerCase())}</button>
+        <button type="button" class="btn" data-repcancel>Скасувати</button>
+        <span class="ask-status${msg && msg.err ? " err" : ""}" role="status">${esc(msg ? msg.text : "")}</span></div>
+      <p class="ans-note">${hint}</p></div>`;
 }
 function repRowHtml(r) {
   const st = repState(r), k = esc(r.id), ui = S.repUi, msg = ui.status[r.id];
@@ -1309,31 +1366,33 @@ function repRowHtml(r) {
   const meta = [esc(r.type || "Звіт")];
   if (r.period) meta.push("період: " + esc(r.period));
   if (who) meta.push((arr(r.who).length > 1 ? "відповідальні: " : "відповідальний: ") + who);
+  const parts = r.info ? [] : repPartsOf(r), left = parts.filter(p => !p.done).length;
+  const formOpen = !!ui.open && repKey(ui.open).id === r.id, can = !!r.canMark && !formOpen, dis = ui.busy ? " disabled" : "";
   let act = "";
-  if (r.canMark && ui.open !== r.id) {
-    if (st === "done") act = `<button type="button" class="linkbtn small" data-repunmark="${k}"${ui.busy ? " disabled" : ""}>Зняти позначку</button>`;
-    else act = `<button type="button" class="btn${st === "late" || st === "soon" ? " primary" : ""}" data-repopen="${k}"${ui.busy ? " disabled" : ""}>${esc(label)}</button>`;
+  if (can) {
+    const prim = st === "late" || st === "soon" ? " primary" : "";
+    if (parts.length) {
+      act = left ? `<button type="button" class="btn${prim}" data-repopen="${k}"${dis}>${esc(label)} ${left === parts.length ? "все" : "решту"}</button>`
+        : `<span class="rep-acts"><button type="button" class="linkbtn small" data-repedit="${k}"${dis}>Коментар до рядка</button><button type="button" class="linkbtn small" data-repunmark="${k}"${dis}>Зняти всі позначки</button></span>`;
+    } else if (st === "done") {
+      act = `<span class="rep-acts"><button type="button" class="linkbtn small" data-repedit="${k}"${dis}>Змінити</button><button type="button" class="linkbtn small" data-repunmark="${k}"${dis}>Зняти позначку</button></span>`;
+    } else act = `<button type="button" class="btn${prim}" data-repopen="${k}"${dis}>${esc(label)}</button>`;
   }
-  const form = ui.open === r.id ? `<div class="rep-form">
-      <label class="fix-l" for="repNote-${k}">Коментар <small>(необов'язково)</small></label>
-      <input id="repNote-${k}" type="text" data-repnote="${k}" maxlength="${(S.rep && S.rep.maxNote) || 500}" placeholder="Наприклад: надіслано донору 14.12, чекаємо підтвердження" value="${esc(ui.note[r.id] || "")}">
-      <div class="ask-actions"><button type="button" class="btn primary" data-repsave="${k}"${ui.busy ? " disabled" : ""}>Так, ${esc(label.toLowerCase())}</button>
-        <button type="button" class="btn" data-repcancel>Скасувати</button>
-        <span class="ask-status${msg && msg.err ? " err" : ""}" role="status">${esc(msg ? msg.text : "")}</span></div>
-      <p class="ans-note">Позначку з вашим іменем побачить уся команда; вона запишеться в журнал. Нагадування про цей рядок припиняться.</p></div>` : "";
   return `<article class="rep s-${st}${r.mine ? " mine" : ""}" id="rep-${k}">
     <div class="rep-date"><b>${esc(repDateTxt(r.date))}</b><span>${esc(repWeekday(r.date))}${when ? " · " + esc(when) : ""}</span></div>
     <div class="rep-main"><div class="rep-ev"><span class="tag dir">${esc(r.project)}</span> ${esc(r.event)}${r.mine ? ` <span class="badge">ваш</span>` : ""}</div>
       <div class="rep-meta">${meta.join(" · ")}</div>
       ${r.note ? `<div class="rep-note">«${esc(r.note)}»</div>` : ""}
-      ${r.noMail ? `<div class="rep-note warn">Бачать лише адміни: пошти відповідального немає в «Команді» — нагадування нікому не надійдуть.</div>` : ""}${form}</div>
-    <div class="rep-st">${repStatusHtml(r, st)}${act}${msg && ui.open !== r.id ? `<span class="ask-status${msg.err ? " err" : ""}" role="status">${esc(msg.text)}</span>` : ""}</div></article>`;
+      ${parts.length ? repPartsHtml(r, parts, can) : ""}
+      ${r.noMail ? `<div class="rep-note warn">Бачать лише адміни: пошти відповідального немає в «Команді» — нагадування нікому не надійдуть.</div>` : ""}${formOpen ? repFormHtml(r, parts) : ""}</div>
+    <div class="rep-st">${repStatusHtml(r, st)}${act}${msg && !formOpen ? `<span class="ask-status${msg.err ? " err" : ""}" role="status">${esc(msg.text)}</span>` : ""}</div></article>`;
 }
 
 function renderReports() {
   const box = $("repBody");
   const lead = `<p class="lead">Дедлайни звітів донорам за всіма проєктами: лише дати й події, без сум. Відповідальний отримує лист за 14 днів, за 3 дні й наступного дня після дедлайну.
-    Подали — натисніть «Подано»: це можуть керівник проєкту, члени Правління, виконавчий директор і адміни. Якщо позначки немає, через 14 днів після дедлайну рядок закривається як «Не позначено».</p>`;
+    Подали — натисніть «Подано» і вкажіть дату подання: це можуть керівник проєкту, члени Правління, виконавчий директор і адміни. Портал покаже, чи подано вчасно.
+    Якщо фінансовий і змістовний звіти чи запит на платіж подають окремо, кожну частину позначають окремо. Якщо позначки немає, через 14 днів після дедлайну рядок закривається як «Не позначено».</p>`;
   if (!S.rep) {
     box.innerHTML = lead + (S.repErr ? `<div class="banner">Не вдалося завантажити календар звітів. Натисніть «Оновити» вгорі.</div>` : `<div class="loading">Завантажую календар звітів…</div>`);
     return;
@@ -1348,6 +1407,7 @@ function renderReports() {
   const list = all.filter(r => (!S.repF.project || r.project === S.repF.project) && repVisible(r));
   const mineLate = all.filter(r => r.mine && repState(r) === "late");
   const late = all.filter(r => repState(r) === "late").length;
+  const recent = list.filter(r => repState(r) === "done").length; // щойно подані: видно ще 14 днів після дедлайну
   let html = "", month = "";
   list.forEach(r => {
     const p = repParts(r.date), key = p ? `${MONTHS[p.m - 1]} ${p.y}` : "";
@@ -1363,7 +1423,8 @@ function renderReports() {
       <label class="sr" for="repProject">Проєкт</label>
       <select id="repProject"><option value="">Усі проєкти</option>${projects.map(p => `<option value="${esc(p)}"${p === S.repF.project ? " selected" : ""}>${esc(p)}</option>`).join("")}</select>
       <button type="button" class="chip toggle" id="repAll" aria-pressed="${S.repF.all}">Показати й минулі</button>
-      <span class="rep-count">${S.repF.all ? `Усі рядки: ${list.length}` : `Попереду і без позначки: ${list.length} з ${all.length}`}${late ? ` · без позначки: ${late}` : ""}</span>
+      <span class="rep-count">${S.repF.all ? `Усі рядки: ${list.length}${late ? ` · прострочено без позначки: ${late}` : ""}`
+        : `Попереду і без позначки: ${list.length - recent} з ${all.length}${late ? ` · з них прострочено: ${late}` : ""}${recent ? ` · щойно подані: ${recent}` : ""}`}</span>
       ${sheet ? `<a class="rep-sheet" href="${esc(sheet)}" target="_blank" rel="noopener noreferrer">Таблиця календаря</a>` : ""}
     </div>
     <div class="rep-legend"><span><i class="lg soon"></i>до 14 днів</span><span><i class="lg late"></i>прострочено без позначки</span><span><i class="lg done"></i>подано</span><span><i class="lg closed"></i>закрито автоматично</span></div>
@@ -1371,19 +1432,54 @@ function renderReports() {
 }
 
 function putReport(rep) { if (S.rep) S.rep.reports = arr(S.rep.reports).map(r => r.id === rep.id ? rep : r); }
-async function sendRepMark(id, unmark) {
+// Відкрити форму: нова позначка (дата — сьогодні) або «Змінити» (те, що вже записано)
+function openRepForm(key, edit) {
+  const ui = S.repUi, { id, part } = repKey(key);
+  const r = arr(S.rep && S.rep.reports).find(x => x.id === id);
+  if (!r) return;
+  if (ui.open && ui.open !== key) { delete ui.note[ui.open]; delete ui.date[ui.open]; }
+  ui.open = key; ui.edit = !!edit; delete ui.status[id];
+  if (edit) {
+    const p = part ? repPartsOf(r).find(x => x.key === part) : null;
+    const d = p ? p.date : r.sub;
+    ui.date[key] = repParts(d) ? d : "";
+    ui.note[key] = String((p ? p.note : r.note) || "");
+  } else { delete ui.note[key]; delete ui.date[key]; }
+  const y = window.scrollY; renderReports(); window.scrollTo(0, y);
+  const i = document.getElementById((edit ? "repNote-" : "repDate-") + key) || document.getElementById("repNote-" + key);
+  if (i) i.focus({ preventScroll: true });
+}
+function closeRepForm() {
+  const ui = S.repUi, k = ui.open;
+  ui.open = ""; ui.edit = false;
+  if (k) { delete ui.note[k]; delete ui.date[k]; }
+}
+// key — «<id рядка>» або «<id рядка>:<частина>». Нова позначка, «Змінити» (якщо відкрито форму зміни) або «Зняти позначку».
+async function sendRepMark(key, unmark) {
   const ui = S.repUi;
   if (ui.busy || !S.rep) return;
-  const note = unmark ? "" : String(ui.note[id] || "").trim();
+  const { id, part } = repKey(key), edit = !unmark && ui.edit && ui.open === key;
+  const body = { id };
+  if (part) body.part = part;
+  if (!unmark) {
+    const note = String(ui.note[key] || "").trim(), date = ui.date[key] !== undefined ? String(ui.date[key]) : repToday();
+    const r0 = arr(S.rep.reports).find(x => x.id === id);
+    const rowNote = edit && !part && repPartsOf(r0).length > 0;
+    const bad = rowNote ? "" : date && !repParts(date) ? "Перевірте дату подання." : date > repToday() ? "Дата подання не може бути в майбутньому."
+      : !date && !edit ? "Вкажіть дату подання." : "";
+    if (bad) { ui.status[id] = { err: true, text: bad }; const y0 = window.scrollY; renderReports(); window.scrollTo(0, y0); return; }
+    if (date && !rowNote) body.date = date;
+    if (edit) { body.edit = true; body.note = note; } else if (note) body.note = note;
+  }
   ui.busy = id; ui.status[id] = { text: unmark ? "Знімаю позначку…" : "Записую…" };
   const y = window.scrollY; renderReports(); window.scrollTo(0, y);
   let r;
-  try { r = await api(unmark ? "unmarkReport" : "markReport", note ? { id, note } : { id }); } catch (e) { r = null; }
+  try { r = await api(unmark ? "unmarkReport" : "markReport", body); } catch (e) { r = null; }
   ui.busy = "";
   if (r && r.ok && r.report) {
     putReport(r.report);
-    ui.open = ""; delete ui.note[id];
-    ui.status[id] = { text: unmark ? "Позначку знято. Записано в журнал." : "Записано ✓" };
+    if (!unmark) closeRepForm();
+    ui.status[id] = { text: unmark ? "Позначку знято. Записано в журнал." : edit ? "Змінено ✓" : "Записано ✓" };
   } else {
     ui.status[id] = { err: true, text: r && r.error === "AUTH_REQUIRED" ? "Сесія завершилася — нічого не записано. Натисніть «Оновити» вгорі й спробуйте ще раз."
       : (r && r.message) || "Не вдалося записати. Спробуйте ще раз за хвилину." };
@@ -1706,24 +1802,26 @@ document.addEventListener("DOMContentLoaded", () => {
     const f = e.target.closest("[data-faq]"); if (f) { openFaq(f.dataset.faq); return; }
     if (e.target.closest("#askAgain")) { $("askDone").hidden = true; $("askForm").hidden = false; $("askText").focus(); }
   });
-  // звіти донорам (1.6)
+  // звіти донорам (1.6; 1.7 — «Змінити», частини, дата подання)
   $("repBody").addEventListener("click", e => {
     const g = k => { const b = e.target.closest("[data-" + k + "]"); return b ? b.getAttribute("data-" + k) : null; };
     const keep = () => { const y = window.scrollY; renderReports(); window.scrollTo(0, y); };
     let v;
     if (e.target.closest("#repAll") || g("repall") !== null) { S.repF.all = !S.repF.all; S.repUi.missing = false; renderReports(); return; }
-    if ((v = g("repopen")) !== null) { S.repUi.open = v; delete S.repUi.status[v]; keep(); const i = document.getElementById("repNote-" + v); if (i) i.focus({ preventScroll: true }); return; }
-    if (g("repcancel") !== null) { const k = S.repUi.open; S.repUi.open = ""; if (k) { delete S.repUi.note[k]; delete S.repUi.status[k]; } keep(); return; }
+    if ((v = g("repopen")) !== null) { openRepForm(v, false); return; }
+    if ((v = g("repedit")) !== null) { openRepForm(v, true); return; }
+    if (g("repcancel") !== null) { const k = S.repUi.open; closeRepForm(); if (k) delete S.repUi.status[repKey(k).id]; keep(); return; }
     if ((v = g("repsave")) !== null) { sendRepMark(v, false); return; }
     if ((v = g("repunmark")) !== null) { sendRepMark(v, true); return; }
   });
   $("repBody").addEventListener("change", e => { if (e.target.id === "repProject") { S.repF.project = e.target.value; S.repUi.missing = false; renderReports(); } });
   $("repBody").addEventListener("input", e => {
-    const el = e.target; if (!el.dataset || el.dataset.repnote === undefined) return;
-    const k = el.dataset.repnote; S.repUi.note[k] = el.value;
+    const el = e.target; if (!el.dataset || (el.dataset.repnote === undefined && el.dataset.repdate === undefined)) return;
+    const isDate = el.dataset.repdate !== undefined, key = isDate ? el.dataset.repdate : el.dataset.repnote, k = repKey(key).id;
+    if (isDate) S.repUi.date[key] = el.value; else S.repUi.note[key] = el.value;
     if (S.repUi.status[k] && S.repUi.status[k].err) { delete S.repUi.status[k]; const st = el.closest(".rep-form").querySelector(".ask-status"); if (st) { st.textContent = ""; st.className = "ask-status"; } }
   });
-  $("repBody").addEventListener("keydown", e => { const el = e.target; if (e.key === "Enter" && el.dataset && el.dataset.repnote !== undefined) { e.preventDefault(); sendRepMark(el.dataset.repnote, false); } });
+  $("repBody").addEventListener("keydown", e => { const el = e.target; if (e.key === "Enter" && el.dataset && (el.dataset.repnote !== undefined || el.dataset.repdate !== undefined)) { e.preventDefault(); sendRepMark(el.dataset.repnote !== undefined ? el.dataset.repnote : el.dataset.repdate, false); } });
   // налаштування календаря звітів (адміни)
   $("repSetBody").addEventListener("input", e => {
     const el = e.target; if (!S.repSet) return;
